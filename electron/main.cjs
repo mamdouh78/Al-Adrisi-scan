@@ -18,8 +18,8 @@ async function startEmbeddedServer() {
   const expressApp = express();
   expressApp.use(express.json({ limit: '25mb' }));
 
-  const pkgPath = path.join(__dirname, '..', 'package.json');
-  const distDir = path.join(__dirname, '..', 'dist');
+  const pkgPath = path.join(app.getAppPath(), 'package.json');
+  const distDir = path.join(app.getAppPath(), 'dist');
 
   expressApp.get('/api/health', (_req, res) => {
     res.json({ ok: true, desktop: true });
