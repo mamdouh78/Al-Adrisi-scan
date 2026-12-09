@@ -18,8 +18,13 @@ async function startEmbeddedServer() {
   const expressApp = express();
   expressApp.use(express.json({ limit: '25mb' }));
 
-  const pkgPath = path.join(app.getAppPath(), 'package.json');
-  const distDir = path.join(app.getAppPath(), 'dist');
+  const appPath = app.getAppPath();
+  const pkgPath = fs.existsSync(path.join(appPath, 'package.json'))
+    ? path.join(appPath, 'package.json')
+    : path.join(__dirname, '../package.json');
+  const distDir = fs.existsSync(path.join(appPath, 'dist'))
+    ? path.join(appPath, 'dist')
+    : path.join(__dirname, '../dist');
 
   expressApp.get('/api/health', (_req, res) => {
     res.json({ ok: true, desktop: true });
@@ -312,6 +317,14 @@ function createMainWindow(startUrl) {
   });
 
   Menu.setApplicationMenu(null);
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+    console.error('Electron failed to load URL:', validatedURL, errorCode, errorDescription);
+  });
+
+  mainWindow.webContents.on('console-message', (_event, _level, message, line, sourceId) => {
+    console.log(`[Renderer] ${message} (${sourceId}:${line})`);
+  });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (

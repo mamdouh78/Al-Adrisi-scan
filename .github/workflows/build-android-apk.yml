@@ -47,8 +47,8 @@ jobs:
 
       - name: Accept Android SDK Licenses & Install SDK 35
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-35" "platform-tools" "build-tools;35.0.0"
+          yes | sdkmanager --licenses || true
+          sdkmanager "platforms;android-35" "platform-tools" "build-tools;35.0.0" || true
 
       - name: Install Node dependencies
         run: |
