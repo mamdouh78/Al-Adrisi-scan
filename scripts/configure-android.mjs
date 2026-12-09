@@ -161,3 +161,59 @@ if (fs.existsSync(icon512)) {
 }
 
 console.log('Synced Al-Idrisi Scan launcher icons & splash screen into android/app/src/main/res');
+
+// 6. Configure Google Maven Central mirrors in Gradle files to avoid HTTP 429 rate-limits on CI
+const mirrorBlock = [
+  'maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }',
+  '        maven { url "https://maven-central-eu.storage-download.googleapis.com/maven2/" }',
+  '        mavenCentral()',
+].join('\n');
+
+const gradleFilesToMirror = [
+  path.join(androidDir, 'build.gradle'),
+  path.join(rootDir, 'node_modules', '@capacitor', 'android', 'capacitor', 'build.gradle'),
+  path.join(rootDir, 'node_modules', '@capacitor', 'android', 'capacitor-cordova', 'build.gradle'),
+];
+
+for (const gradleFile of gradleFilesToMirror) {
+  if (!fs.existsSync(gradleFile)) continue;
+  let content = fs.readFileSync(gradleFile, 'utf-8');
+  if (!content.includes('maven-central.storage-download.googleapis.com')) {
+    content = content.replace(/mavenCentral\(\)/g, mirrorBlock);
+    fs.writeFileSync(gradleFile, content, 'utf-8');
+    console.log(`Configured GCS Maven Central mirror in ${path.relative(rootDir, gradleFile)}`);
+  }
+}
+
+// 7. Tune android/gradle.properties for reliable CI & low-concurrency Maven downloads
+const gradlePropsPath = path.join(androidDir, 'gradle.properties');
+if (fs.existsSync(gradlePropsPath)) {
+  let props = fs.readFileSync(gradlePropsPath, 'utf-8');
+  props = props.replace(/org\.gradle\.jvmargs=-Xmx\d+m/, 'org.gradle.jvmargs=-Xmx2048m');
+  const extraProps = [
+    'org.gradle.workers.max=2',
+    'org.gradle.parallel=false',
+    'systemProp.http.keepAlive=true',
+    'systemProp.https.keepAlive=true',
+  ];
+  for (const propLine of extraProps) {
+    const key = propLine.split('=')[0];
+    if (!props.includes(key)) {
+      props += `\n${propLine}`;
+    }
+  }
+  fs.writeFileSync(gradlePropsPath, `${props.trim()}\n`, 'utf-8');
+  console.log('Updated android/gradle.properties for stable Gradle builds');
+}
+
+// 8. Increase Gradle wrapper network timeout & retries
+const wrapperPropsPath = path.join(androidDir, 'gradle', 'wrapper', 'gradle-wrapper.properties');
+if (fs.existsSync(wrapperPropsPath)) {
+  let wrapperProps = fs.readFileSync(wrapperPropsPath, 'utf-8');
+  wrapperProps = wrapperProps
+    .replace(/networkTimeout=\d+/, 'networkTimeout=60000')
+    .replace(/retries=\d+/, 'retries=3');
+  fs.writeFileSync(wrapperPropsPath, wrapperProps, 'utf-8');
+  console.log('Updated gradle-wrapper.properties networkTimeout=60000, retries=3');
+}
+

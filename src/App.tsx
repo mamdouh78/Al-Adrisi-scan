@@ -63,7 +63,7 @@ import {
 import { isPdfFile, renderPdfToImages } from './utils/pdfImport';
 import { isPinConfigured, removePinLock } from './utils/securityLock';
 import { loadFolders, saveFolders } from './utils/folderStorage';
-import { loadRafiqQuranUrl, saveRafiqQuranUrl } from './config/appInfo';
+import { loadRafiqQuranUrl } from './config/appInfo';
 import { useAppUpdaterAndInstall } from './hooks/useAppUpdaterAndInstall';
 import { BrandLogo } from './components/BrandLogo';
 import {
@@ -125,7 +125,7 @@ export default function App() {
   const [scanBatches, setScanBatches] = useState<ScanBatchFolder[]>([]);
   const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
   const [folders, setFolders] = useState<DocumentFolder[]>(() => loadFolders());
-  const [rafiqQuranUrl, setRafiqQuranUrl] = useState<string>(() => loadRafiqQuranUrl());
+  const [rafiqQuranUrl] = useState<string>(() => loadRafiqQuranUrl());
   const [syncSettings, setSyncSettings] = useState<SyncSettings>(() => loadSyncSettings());
   const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
@@ -2162,7 +2162,6 @@ export default function App() {
             onCheckForUpdates={appUpdater.checkForUpdates}
             onApplyUpdate={appUpdater.applyUpdate}
             onInstallApp={appUpdater.installApp}
-            onUpdateRafiqUrl={(url) => setRafiqQuranUrl(saveRafiqQuranUrl(url))}
             onOpenSyncSettings={() => openWorkspace('sync-settings')}
             onSyncAllQueued={syncAllQueued}
             onStartDemoSync={handleStartDemoSync}

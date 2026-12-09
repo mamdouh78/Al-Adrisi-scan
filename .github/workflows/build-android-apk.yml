@@ -42,7 +42,17 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Android SDK Manually
+      - name: Cache Gradle packages and wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Setup Android SDK
         run: |
           mkdir -p $HOME/android-sdk/cmdline-tools
           wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O cmdline-tools.zip
@@ -50,11 +60,66 @@ jobs:
           mv $HOME/android-sdk/cmdline-tools/cmdline-tools $HOME/android-sdk/cmdline-tools/latest
           rm cmdline-tools.zip
           export ANDROID_SDK_ROOT=$HOME/android-sdk
+          export ANDROID_HOME=$HOME/android-sdk
           export PATH=$PATH:$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools
-          yes | sdkmanager --licenses || true
-          sdkmanager "platforms;android-35" "platform-tools" "build-tools;35.0.0"
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" || true
+          sdkmanager "platforms;android-37" "build-tools;37.0.0" || sdkmanager "platforms;android-35" "build-tools;35.0.0" || true
+          yes | sdkmanager --licenses >/dev/null || true
           echo "ANDROID_SDK_ROOT=$HOME/android-sdk" >> $GITHUB_ENV
+          echo "ANDROID_HOME=$HOME/android-sdk" >> $GITHUB_ENV
           echo "PATH=$PATH:$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools" >> $GITHUB_ENV
+
+      - name: Configure Gradle Maven Central mirror (fix HTTP 429)
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/01-maven-mirrors.gradle"
+          gradle.beforeSettings { settings ->
+              settings.pluginManagement {
+                  repositories {
+                      all { repo ->
+                          if (repo instanceof MavenArtifactRepository) {
+                              def u = repo.url?.toString() ?: ""
+                              if (u.contains("repo.maven.apache.org/maven2") || u.contains("repo1.maven.org/maven2")) {
+                                  repo.url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+                              }
+                          }
+                      }
+                      maven { url = uri("https://maven-central-eu.storage-download.googleapis.com/maven2/") }
+                      maven { url = uri("https://repo1.maven.org/maven2/") }
+                  }
+              }
+          }
+
+          allprojects {
+              buildscript {
+                  repositories {
+                      all { repo ->
+                          if (repo instanceof MavenArtifactRepository) {
+                              def u = repo.url?.toString() ?: ""
+                              if (u.contains("repo.maven.apache.org/maven2") || u.contains("repo1.maven.org/maven2")) {
+                                  repo.url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+                              }
+                          }
+                      }
+                      maven { url = uri("https://maven-central-eu.storage-download.googleapis.com/maven2/") }
+                      maven { url = uri("https://repo1.maven.org/maven2/") }
+                  }
+              }
+              repositories {
+                  all { repo ->
+                      if (repo instanceof MavenArtifactRepository) {
+                          def u = repo.url?.toString() ?: ""
+                          if (u.contains("repo.maven.apache.org/maven2") || u.contains("repo1.maven.org/maven2")) {
+                              repo.url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+                          }
+                      }
+                  }
+                  maven { url = uri("https://maven-central-eu.storage-download.googleapis.com/maven2/") }
+                  maven { url = uri("https://repo1.maven.org/maven2/") }
+              }
+          }
+          EOF
 
       - name: Install Node dependencies
         run: |
@@ -72,8 +137,8 @@ jobs:
             npx cap add android
           fi
           echo "sdk.dir=$ANDROID_SDK_ROOT" > android/local.properties
-          node scripts/configure-android.mjs
           npx cap sync android
+          node scripts/configure-android.mjs
 
       - name: Decode optional Release Keystore
         if: env.ANDROID_KEYSTORE_BASE64 != ''
@@ -89,9 +154,20 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          for attempt in 1 2 3; do
+            echo "Gradle build attempt $attempt/3..."
+            if ./gradlew assembleDebug --max-workers=2 --no-daemon; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Gradle assembleDebug failed after 3 attempts"
+              exit 1
+            fi
+            echo "Retrying in 20s..."
+            sleep 20
+          done
           if [ -n "$ANDROID_KEYSTORE_PATH" ]; then
-            ./gradlew assembleRelease --no-daemon
+            ./gradlew assembleRelease --max-workers=2 --no-daemon
           fi
 
       - name: Package output APK artifacts

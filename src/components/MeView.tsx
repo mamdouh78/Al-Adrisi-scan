@@ -9,7 +9,6 @@ import {
   Coins,
   CreditCard,
   Download,
-  Edit3,
   ExternalLink,
   FileText,
   Globe,
@@ -30,6 +29,7 @@ import {
 import type { UpdateCheckState } from '../hooks/useAppUpdaterAndInstall';
 import rafiqIconUrl from '../assets/images/rafiq_quran_icon_1796767379946.jpg';
 import {
+  AL_IDRISI_FACEBOOK_URL,
   APP_VERSION,
   DESIGNER_CREDIT_AR,
   DESIGNER_CREDIT_EN,
@@ -68,7 +68,6 @@ interface MeViewProps {
   onCheckForUpdates: () => Promise<void>;
   onApplyUpdate: () => Promise<void>;
   onInstallApp: () => Promise<boolean>;
-  onUpdateRafiqUrl: (newUrl: string) => void;
   onOpenSyncSettings: () => void;
   onSyncAllQueued: () => Promise<void>;
   onStartDemoSync: () => Promise<void>;
@@ -106,7 +105,6 @@ export const MeView: React.FC<MeViewProps> = ({
   onCheckForUpdates,
   onApplyUpdate,
   onInstallApp,
-  onUpdateRafiqUrl,
   onOpenSyncSettings,
   onSyncAllQueued,
   onStartDemoSync,
@@ -133,8 +131,6 @@ export const MeView: React.FC<MeViewProps> = ({
   const [editingNickname, setEditingNickname] = useState(false);
   const [draftNickname, setDraftNickname] = useState(nickname);
   const [showMoreSettings, setShowMoreSettings] = useState(false);
-  const [editingRafiqUrl, setEditingRafiqUrl] = useState(false);
-  const [draftRafiqUrl, setDraftRafiqUrl] = useState(rafiqQuranUrl);
   const [apiBaseDraft, setApiBaseDraft] = useState(() => loadApiBaseUrl());
   const [apiBaseSaved, setApiBaseSaved] = useState(false);
   const [showIOSInstallGuide, setShowIOSInstallGuide] = useState(false);
@@ -142,6 +138,7 @@ export const MeView: React.FC<MeViewProps> = ({
   const updatesSectionRef = useRef<HTMLDivElement | null>(null);
   const aboutSectionRef = useRef<HTMLDivElement | null>(null);
   const rafiqSectionRef = useRef<HTMLDivElement | null>(null);
+  const facebookSectionRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     try {
@@ -595,12 +592,19 @@ export const MeView: React.FC<MeViewProps> = ({
         )}
       </div>
 
-      {/* Grouped Menu Card 2 (Matching Screenshot Bottom Card: Recommended / Help / About) */}
+      {/* Grouped Menu Card 2 (Matching Screenshot Bottom Card: Recommended / Facebook / Help / About) */}
       <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100 overflow-hidden shadow-xs">
         <MenuRow
           icon={ThumbsUp}
           label={isRtl ? 'موصى به — رفيق القرآن' : 'Recommended — Rafiq Al-Quran'}
           onClick={() => scrollToSection(rafiqSectionRef)}
+          Chevron={Chevron}
+        />
+        <MenuRow
+          icon={Globe}
+          label={isRtl ? 'صفحة برامج الإدريسي — فيسبوك' : 'Al-Idrisi Programs — Facebook'}
+          detail="Facebook"
+          onClick={() => scrollToSection(facebookSectionRef)}
           Chevron={Chevron}
         />
         <MenuRow
@@ -748,10 +752,10 @@ export const MeView: React.FC<MeViewProps> = ({
         <BrandLogo lang={lang} variant="showcase" />
       </div>
 
-      {/* Rafiq Al-Quran Companion App Card */}
+      {/* Rafiq Al-Quran Companion App Card (Official Locked Release URL) */}
       <div
         ref={rafiqSectionRef}
-        className="bg-gradient-to-br from-emerald-900 to-slate-900 text-white rounded-3xl p-5 space-y-3.5"
+        className="hero-dark-surface bg-gradient-to-br from-emerald-900 to-slate-900 text-white rounded-3xl p-5 space-y-3.5"
       >
         <div className="flex items-center gap-3.5">
           <img
@@ -772,57 +776,53 @@ export const MeView: React.FC<MeViewProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <a
-            href={rafiqQuranUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors"
-          >
-            <ExternalLink className="w-4 h-4 shrink-0" />
-            <span>{isRtl ? 'فتح رابط تطبيق رفيق القرآن' : 'Open Rafiq Al-Quran Link'}</span>
-          </a>
+        <a
+          href={rafiqQuranUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+        >
+          <Download className="w-4 h-4 shrink-0" />
+          <span>
+            {isRtl ? 'تحميل تطبيق رفيق القرآن (APK)' : 'Download Rafiq Al-Quran (APK)'}
+          </span>
+        </a>
+      </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setDraftRafiqUrl(rafiqQuranUrl);
-              setEditingRafiqUrl((v) => !v);
-            }}
-            aria-label={isRtl ? 'تعديل رابط التطبيق' : 'Edit App Link'}
-            className="min-h-[44px] px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <Edit3 className="w-4 h-4" />
-            <span>{isRtl ? 'تعديل الرابط' : 'Edit URL'}</span>
-          </button>
+      {/* Al-Idrisi Programs Facebook Page Card */}
+      <div
+        ref={facebookSectionRef}
+        className="hero-dark-surface bg-gradient-to-br from-[#0B253C] via-[#133B6D] to-[#1877F2] text-white rounded-3xl p-5 space-y-3.5"
+      >
+        <div className="flex items-center gap-3.5">
+          <div className="w-14 h-14 rounded-2xl bg-white text-[#1877F2] flex items-center justify-center shadow-md shrink-0">
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="w-8 h-8 fill-current">
+              <path d="M22.675 0h-21.35C.595 0 0 .593 0 1.326v21.348C0 23.406.595 24 1.325 24h11.495v-9.294H9.692v-3.622h3.128V8.413c0-3.1 1.893-4.788 4.659-4.788 1.325 0 2.463.099 2.795.143v3.24l-1.918.001c-1.504 0-1.796.715-1.796 1.763v2.313h3.587l-.467 3.622h-3.12V24h6.116C23.405 24 24 23.406 24 22.674V1.326C24 .593 23.405 0 22.675 0z" />
+            </svg>
+          </div>
+          <div className="flex-1 min-w-0">
+            <h3 className="text-base sm:text-lg font-display font-extrabold text-white">
+              {isRtl ? 'صفحة برامج الإدريسي على فيسبوك' : 'Al-Idrisi Programs on Facebook'}
+            </h3>
+            <p className="text-xs text-blue-100/95 mt-0.5 leading-relaxed">
+              {isRtl
+                ? 'تابع أحدث إصدارات وتحديثات برامج الإدريسي وتواصل معنا عبر فيسبوك'
+                : 'Follow the latest Al-Idrisi software releases and updates on Facebook'}
+            </p>
+          </div>
         </div>
 
-        {editingRafiqUrl && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              onUpdateRafiqUrl(draftRafiqUrl);
-              setEditingRafiqUrl(false);
-            }}
-            className="flex items-center gap-2 pt-1"
-          >
-            <input
-              type="url"
-              dir="ltr"
-              value={draftRafiqUrl}
-              onChange={(e) => setDraftRafiqUrl(e.target.value)}
-              placeholder="https://play.google.com/store/apps/details?id=..."
-              className="flex-1 min-h-[40px] px-3 rounded-xl bg-white/10 border border-white/25 text-xs text-white placeholder:text-emerald-200/60 focus:outline-none focus:border-amber-400"
-            />
-            <button
-              type="submit"
-              className="min-h-[40px] px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold flex items-center gap-1"
-            >
-              <Check className="w-3.5 h-3.5" />
-              <span>{isRtl ? 'حفظ' : 'Save'}</span>
-            </button>
-          </form>
-        )}
+        <a
+          href={AL_IDRISI_FACEBOOK_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-white hover:bg-blue-50 text-[#0B253C] text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+        >
+          <ExternalLink className="w-4 h-4 shrink-0 text-[#1877F2]" />
+          <span>
+            {isRtl ? 'فتح صفحة برامج الإدريسي على فيسبوك' : 'Open Al-Idrisi Programs Page'}
+          </span>
+        </a>
       </div>
 
       {/* Footer Signature */}
