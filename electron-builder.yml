@@ -1,0 +1,33 @@
+appId: com.alidrisi.scan
+productName: Al-Idrisi Scan
+copyright: Copyright © 2026 Eng. Mamdouh Idris
+directories:
+  output: dist-desktop
+  buildResources: desktop-assets
+files:
+  - dist/**/*
+  - electron/**/*
+  - desktop-assets/**/*
+  - package.json
+asar: true
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: desktop-assets/icon.ico
+  artifactName: Al-Idrisi-Scan-Setup-${version}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: الإدريسي سكان - Al-Idrisi Scan
+  installerIcon: desktop-assets/icon.ico
+  uninstallerIcon: desktop-assets/icon.ico
+  installerHeaderIcon: desktop-assets/icon.ico
+  deleteAppDataOnUninstall: false
+  installerLanguages:
+    - en_US
+    - ar_EG

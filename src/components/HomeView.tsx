@@ -1,0 +1,470 @@
+import React, { useRef, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Cloud,
+  CloudOff,
+  CreditCard,
+  ExternalLink,
+  Eye,
+  FileDown,
+  FilePlus2,
+  FileText,
+  FolderInput,
+  ImagePlus,
+  LayoutGrid,
+  Lock,
+  ScanLine,
+  ScanText,
+  Search,
+  Share2,
+  Sparkles,
+} from 'lucide-react';
+import rafiqIconUrl from '../assets/images/rafiq_quran_icon_1796767379946.jpg';
+import {
+  APP_VERSION,
+  DESIGNER_CREDIT_AR,
+  DESIGNER_CREDIT_EN,
+} from '../config/appInfo';
+import {
+  GoogleUserProfile,
+  Language,
+  SavedDocumentRecord,
+  ScannedPage,
+} from '../types';
+import { formatBytes, shareBlobOrDownload } from '../utils/exportUtils';
+
+interface HomeViewProps {
+  lang: Language;
+  pages: ScannedPage[];
+  savedDocs: SavedDocumentRecord[];
+  googleUser: GoogleUserProfile | null;
+  effectiveOnline: boolean;
+  rafiqQuranUrl: string;
+  onSearchFiles: (q: string) => void;
+  onOpenCapture: () => void;
+  onOpenIdCard: () => void;
+  onOpenOcr: () => void;
+  onOpenExport: () => void;
+  onOpenTools: () => void;
+  onOpenFiles: () => void;
+  onOpenSync: () => void;
+  onEditPage: (pageId: string) => void;
+  onImportPhotos: (files: FileList) => Promise<void>;
+  onLoadSampleDoc: () => Promise<void>;
+}
+
+export const HomeView: React.FC<HomeViewProps> = ({
+  lang,
+  pages,
+  savedDocs,
+  googleUser,
+  effectiveOnline,
+  rafiqQuranUrl,
+  onSearchFiles,
+  onOpenCapture,
+  onOpenIdCard,
+  onOpenOcr,
+  onOpenExport,
+  onOpenTools,
+  onOpenFiles,
+  onOpenSync,
+  onEditPage,
+  onImportPhotos,
+  onLoadSampleDoc,
+}) => {
+  const isRtl = lang === 'ar';
+  const [searchQuery, setSearchQuery] = useState('');
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSearchFiles(searchQuery);
+  };
+
+  const quickActions = [
+    {
+      id: 'scan',
+      label: isRtl ? 'المسح الضوئي' : 'Smart Scan',
+      icon: ScanLine,
+      bg: 'bg-teal-50',
+      fg: 'text-teal-700',
+      onClick: onOpenCapture,
+    },
+    {
+      id: 'pdf-tools',
+      label: isRtl ? 'أدوات PDF' : 'PDF Tools',
+      icon: FileDown,
+      bg: 'bg-rose-50',
+      fg: 'text-rose-600',
+      onClick: onOpenExport,
+    },
+    {
+      id: 'import-photos',
+      label: isRtl ? 'استيراد صور' : 'Import Photos',
+      icon: ImagePlus,
+      bg: 'bg-sky-50',
+      fg: 'text-sky-600',
+      onClick: () => photoInputRef.current?.click(),
+    },
+    {
+      id: 'import-files',
+      label: isRtl ? 'استيراد ملفات' : 'Import Files',
+      icon: FolderInput,
+      bg: 'bg-indigo-50',
+      fg: 'text-indigo-600',
+      onClick: () => fileInputRef.current?.click(),
+    },
+    {
+      id: 'id-card',
+      label: isRtl ? 'بطاقة ID' : 'ID Card 1:1',
+      icon: CreditCard,
+      bg: 'bg-emerald-50',
+      fg: 'text-emerald-700',
+      onClick: onOpenIdCard,
+    },
+    {
+      id: 'ocr',
+      label: isRtl ? 'استخراج النص' : 'Extract Text',
+      icon: ScanText,
+      bg: 'bg-teal-50',
+      fg: 'text-teal-700',
+      onClick: onOpenOcr,
+    },
+    {
+      id: 'ai-clean',
+      label: isRtl ? 'مستند تجريبي' : 'Try Sample',
+      icon: Sparkles,
+      bg: 'bg-amber-50',
+      fg: 'text-amber-600',
+      onClick: onLoadSampleDoc,
+    },
+    {
+      id: 'all-tools',
+      label: isRtl ? 'الكل' : 'All Tools',
+      icon: LayoutGrid,
+      bg: 'bg-slate-100',
+      fg: 'text-slate-700',
+      onClick: onOpenTools,
+    },
+  ];
+
+  // Combine current active workspace batch + saved archived documents for "Recent"
+  const filteredPages = pages.filter((p) =>
+    !searchQuery.trim()
+      ? true
+      : p.title.toLowerCase().includes(searchQuery.trim().toLowerCase())
+  );
+  const filteredDocs = savedDocs.filter((d) =>
+    !searchQuery.trim()
+      ? true
+      : d.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
+  );
+
+  const handleShareDoc = async (doc: SavedDocumentRecord) => {
+    if (doc.isLocked) {
+      onOpenFiles();
+      return;
+    }
+    await shareBlobOrDownload(doc.blob, doc.name);
+  };
+
+  return (
+    <div className="space-y-5">
+      <input
+        ref={photoInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={async (e) => {
+          if (e.target.files?.length) {
+            await onImportPhotos(e.target.files);
+            e.target.value = '';
+          }
+        }}
+      />
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*,application/pdf,.pdf"
+        multiple
+        className="hidden"
+        onChange={async (e) => {
+          if (e.target.files?.length) {
+            await onImportPhotos(e.target.files);
+            e.target.value = '';
+          }
+        }}
+      />
+
+      {/* Top Search Bar + Sync Trigger (Matches Screenshot 4 Layout) */}
+      <div className="flex items-center gap-2.5">
+        <form onSubmit={handleSearchSubmit} className="flex-1 relative">
+          <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={isRtl ? 'بحث في المستندات والملفات...' : 'Search scans and files...'}
+            className="w-full min-h-[44px] ps-10 pe-4 rounded-2xl bg-white border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-teal-600"
+          />
+        </form>
+
+        <button
+          type="button"
+          onClick={onOpenSync}
+          aria-label={isRtl ? 'حالة المزامنة السحابية' : 'Cloud Sync Status'}
+          className="min-h-[44px] px-3 rounded-2xl bg-white border border-slate-200 hover:bg-slate-50 flex items-center gap-2 shrink-0 transition-colors cursor-pointer"
+        >
+          {googleUser && effectiveOnline ? (
+            <Cloud className="w-5 h-5 text-sky-600" />
+          ) : (
+            <CloudOff className="w-5 h-5 text-slate-500" />
+          )}
+          <span className="hidden sm:inline text-xs font-semibold text-slate-700">
+            {googleUser
+              ? isRtl
+                ? 'متصل بـ Drive'
+                : 'Drive Connected'
+              : isRtl
+                ? 'ربط Drive'
+                : 'Connect Drive'}
+          </span>
+        </button>
+      </div>
+
+      {/* 2x4 Quick Service Icon Grid (Clean Circular Tinted Icons) */}
+      <section className="bg-white border border-slate-200 rounded-3xl p-4 sm:p-5">
+        <div className="grid grid-cols-4 gap-y-5 gap-x-2 sm:gap-x-4">
+          {quickActions.map((act) => {
+            const Icon = act.icon;
+            return (
+              <button
+                key={act.id}
+                type="button"
+                onClick={act.onClick}
+                className="flex flex-col items-center gap-2 group cursor-pointer min-h-[72px]"
+              >
+                <div
+                  className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full ${act.bg} ${act.fg} flex items-center justify-center transition-transform group-hover:scale-105 group-active:scale-95`}
+                >
+                  <Icon className="w-5 h-5 sm:w-6 sm:h-6" />
+                </div>
+                <span className="text-[11px] sm:text-xs font-semibold text-slate-800 text-center leading-tight line-clamp-2">
+                  {act.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Recent Section ("الأخيرة") */}
+      <section className="bg-white border border-slate-200 rounded-3xl p-4 sm:p-5 space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base sm:text-lg font-bold text-slate-900">
+            {isRtl ? 'الأخيرة' : 'Recent'}
+          </h2>
+          <button
+            type="button"
+            onClick={onOpenFiles}
+            className="min-h-[36px] px-2 text-xs sm:text-sm font-medium text-slate-500 hover:text-teal-700 flex items-center gap-1 cursor-pointer"
+          >
+            <span>{isRtl ? 'عرض الكل' : 'View All'}</span>
+            {isRtl ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+          </button>
+        </div>
+
+        {/* Empty State */}
+        {filteredPages.length === 0 && filteredDocs.length === 0 ? (
+          <div className="py-10 px-4 text-center border border-dashed border-slate-200 rounded-2xl bg-slate-50/60 space-y-3">
+            <FilePlus2 className="w-9 h-9 text-teal-700 mx-auto" />
+            <div>
+              <p className="text-sm font-bold text-slate-800">
+                {isRtl ? 'ابدأ بمسح أول مستند أو بطاقة' : 'Scan or import your first document'}
+              </p>
+              <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto leading-relaxed">
+                {isRtl
+                  ? 'التقط بالكاميرا أو استورد صوراً من المعرض ليتم قصها وتنظيفها تلقائياً في ثوانٍ.'
+                  : 'Capture with camera or import gallery photos for instant auto-crop and shadow cleanup.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onOpenCapture}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5"
+              >
+                <ScanLine className="w-4 h-4" />
+                <span>{isRtl ? 'بدء المسح الضوئي' : 'Start Scanning'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onLoadSampleDoc}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-semibold flex items-center gap-1.5"
+              >
+                <Sparkles className="w-4 h-4 text-teal-700" />
+                <span>{isRtl ? 'تجربة مستند جاهز' : 'Try Sample Scan'}</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {/* Active Workspace Batch Card (with 3-button quick row matching Screenshot 4!) */}
+            {filteredPages.length > 0 && (
+              <div className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-3">
+                <div
+                  onClick={() => onEditPage(filteredPages[0].id)}
+                  className="flex items-center gap-3.5 cursor-pointer"
+                >
+                  <img
+                    src={filteredPages[0].processedDataUrl}
+                    alt={filteredPages[0].title}
+                    className="w-16 h-20 object-cover rounded-xl border border-slate-200 bg-white shrink-0"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                      {filteredPages.length === 1
+                        ? filteredPages[0].title
+                        : isRtl
+                          ? `مسح ضوئي نشط (${filteredPages.length} صفحات)`
+                          : `Active Scan (${filteredPages.length} pages)`}
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1 font-mono-num">
+                      {new Date(filteredPages[0].createdAt).toLocaleDateString(
+                        isRtl ? 'ar-EG' : 'en-US'
+                      )}{' '}
+                      · {filteredPages.length}{' '}
+                      {isRtl ? (filteredPages.length === 1 ? 'صفحة' : 'صفحات') : 'pages'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* 3 Quick Action Buttons matching Screenshot 4 ("عرض | إلى Word | مشاركة") */}
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onEditPage(filteredPages[0].id)}
+                    className="min-h-[40px] px-2 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-800 flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Eye className="w-3.5 h-3.5 text-teal-700" />
+                    <span>{isRtl ? 'عرض وتعديل' : 'View'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenOcr}
+                    className="min-h-[40px] px-2 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-800 flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-sky-700" />
+                    <span>{isRtl ? 'إلى Word' : 'To Word'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenExport}
+                    className="min-h-[40px] px-2 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-800 flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Share2 className="w-3.5 h-3.5 text-teal-700" />
+                    <span>{isRtl ? 'تصدير PDF' : 'Export'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Saved Files List Rows */}
+            {filteredDocs.slice(0, 6).map((doc) => (
+              <div
+                key={doc.id}
+                className="flex items-center justify-between gap-3 py-2.5 border-b border-slate-100 last:border-b-0"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  {doc.isLocked ? (
+                    <div className="w-12 h-14 rounded-lg flex items-center justify-center shrink-0 border border-amber-200 bg-amber-50 text-amber-700">
+                      <Lock className="w-5 h-5" />
+                    </div>
+                  ) : doc.thumbnailUrl ? (
+                    <img
+                      src={doc.thumbnailUrl}
+                      alt={doc.name}
+                      className="w-12 h-14 object-cover rounded-lg border border-slate-200 shrink-0 bg-white"
+                    />
+                  ) : (
+                    <div
+                      className={`w-12 h-14 rounded-lg flex items-center justify-center shrink-0 border border-slate-200 ${
+                        doc.format === 'pdf'
+                          ? 'bg-rose-50 text-rose-600'
+                          : doc.format === 'csv'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-sky-50 text-sky-600'
+                      }`}
+                    >
+                      <FileText className="w-5 h-5" />
+                    </div>
+                  )}
+
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-slate-900 truncate">{doc.name}</p>
+                    <p className="text-xs text-slate-500 mt-0.5 font-mono-num">
+                      {new Date(doc.createdAt).toLocaleDateString(isRtl ? 'ar-EG' : 'en-US')} ·{' '}
+                      {formatBytes(doc.sizeBytes)}
+                      {doc.syncStatus === 'synced'
+                        ? isRtl
+                          ? ' · في Drive'
+                          : ' · Synced'
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleShareDoc(doc)}
+                    aria-label={isRtl ? 'مشاركة' : 'Share'}
+                    className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition-colors"
+                  >
+                    <Share2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Version, Designer Credit & Rafiq Al-Quran Companion Link */}
+      <footer className="bg-white border border-slate-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="text-xs text-slate-600 font-medium">
+          <span className="font-bold text-slate-900">
+            {isRtl ? 'الإدريسي سكان' : 'Al-Idrisi Scan'}
+          </span>
+          {' · '}
+          <span className="font-mono-num text-teal-700 font-semibold">
+            {isRtl ? `الإصدار ${APP_VERSION}` : APP_VERSION}
+          </span>
+          {' · '}
+          <span className="font-semibold text-slate-800">
+            {isRtl ? DESIGNER_CREDIT_AR : DESIGNER_CREDIT_EN}
+          </span>
+        </div>
+
+        <a
+          href={rafiqQuranUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 text-xs font-bold flex items-center gap-2 transition-colors"
+        >
+          <img
+            src={rafiqIconUrl}
+            alt={isRtl ? 'رفيق القرآن' : 'Rafiq Al-Quran'}
+            referrerPolicy="no-referrer"
+            className="w-5 h-5 rounded-md object-cover shrink-0"
+          />
+          <span>{isRtl ? 'تطبيق رفيق القرآن' : 'Rafiq Al-Quran App'}</span>
+          <ExternalLink className="w-3.5 h-3.5 text-emerald-700" />
+        </a>
+      </footer>
+    </div>
+  );
+};

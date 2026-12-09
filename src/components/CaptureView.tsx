@@ -1,0 +1,1324 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  CreditCard,
+  ExternalLink,
+  Flashlight,
+  FolderInput,
+  ImagePlus,
+  Layers,
+  LayoutGrid,
+  QrCode,
+  RefreshCw,
+  RotateCw,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  X,
+  Zap,
+} from 'lucide-react';
+import { CaptureMode, EnhancementSettings, Language, QuadCorners, ScannedPage } from '../types';
+import { TranslationSchema } from '../i18n/translations';
+import {
+  autoDetectDocumentCorners,
+  DEFAULT_CORNERS,
+  loadImage,
+} from '../utils/imageProcessing';
+import { generateSampleDocument, generateSampleIdCard } from '../utils/sampleGenerator';
+import { decodeQrFromImage, decodeQrFromVideo } from '../utils/qrDecode';
+import { isPdfFile, renderPdfToImages } from '../utils/pdfImport';
+
+interface CaptureViewProps {
+  lang: Language;
+  t: TranslationSchema['capture'];
+  pages: ScannedPage[];
+  activePageId: string | null;
+  captureMode: CaptureMode;
+  onChangeMode: (mode: CaptureMode) => void;
+  onAddImage: (
+    dataUrl: string,
+    opts?: {
+      autoCorners?: boolean;
+      suggestedCorners?: ScannedPage['corners'];
+      cardRole?: 'none' | 'front' | 'back';
+      title?: string;
+      defaultEnhancements?: Partial<EnhancementSettings>;
+      timestampWatermark?: boolean;
+    }
+  ) => Promise<ScannedPage>;
+  onSelectPage: (id: string) => void;
+  onRotatePage: (id: string) => void;
+  onDeletePage: (id: string) => void;
+  onMovePage: (id: string, delta: -1 | 1) => void;
+  onNavigateEdit: (
+    pageId: string,
+    subTab?: 'perspective' | 'clean' | 'retouch' | 'watermark' | 'signature',
+    retouchTool?: 'erase' | 'blur'
+  ) => void;
+  onNavigateBatchReview: (pageId?: string, preferCard?: boolean) => void;
+  onNavigateCardA4: () => void;
+  onNavigateOcr: (mode: 'word' | 'excel') => void;
+  onOpenTools: () => void;
+  onCloseCamera: () => void;
+  onLoadSampleIdPair: () => Promise<void>;
+}
+
+const CAROUSEL_MODES: { id: CaptureMode; labelAr: string; labelEn: string }[] = [
+  { id: 'id-card', labelAr: 'بطاقة ID', labelEn: 'ID Card' },
+  { id: 'smart-erase', labelAr: 'المحو الذكي', labelEn: 'Smart Erase' },
+  { id: 'batch', labelAr: 'دفعة', labelEn: 'Batch' },
+  { id: 'single', labelAr: 'فردي', labelEn: 'Single' },
+  { id: 'signature', labelAr: 'التوقيع', labelEn: 'Signature' },
+  { id: 'to-word', labelAr: 'إلى Word', labelEn: 'To Word' },
+  { id: 'ocr', labelAr: 'استخراج النص', labelEn: 'OCR Text' },
+  { id: 'timestamp', labelAr: 'الطابع الزمني', labelEn: 'Timestamp' },
+  { id: 'to-excel', labelAr: 'إلى Excel', labelEn: 'To Excel' },
+  { id: 'whiteboard', labelAr: 'سبورة بيضاء', labelEn: 'Whiteboard' },
+  { id: 'qr', labelAr: 'مسح الرمز', labelEn: 'QR Code' },
+];
+
+export const CaptureView: React.FC<CaptureViewProps> = ({
+  lang,
+  t,
+  pages,
+  activePageId,
+  captureMode,
+  onChangeMode,
+  onAddImage,
+  onSelectPage,
+  onRotatePage,
+  onDeletePage,
+  onMovePage,
+  onNavigateEdit,
+  onNavigateBatchReview,
+  onNavigateCardA4,
+  onNavigateOcr,
+  onOpenTools,
+  onCloseCamera,
+  onLoadSampleIdPair,
+}) => {
+  const isRtl = lang === 'ar';
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const carouselRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  const [cameraStatus, setCameraStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [activeDeviceIndex, setActiveDeviceIndex] = useState<number>(0);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [hdEnabled, setHdEnabled] = useState(true);
+  const [idSideStep, setIdSideStep] = useState<'front' | 'back'>('front');
+  const [subShootStyle, setSubShootStyle] = useState<'single' | 'batch'>('single');
+  const [showSamples, setShowSamples] = useState(false);
+  const [showBatchSheet, setShowBatchSheet] = useState(false);
+  const [flashEffect, setFlashEffect] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
+
+  // Live Contour Tracking & Auto-Snap
+  const [liveContour, setLiveContour] = useState<QuadCorners | null>(null);
+  const [autoSnap, setAutoSnap] = useState(false);
+  const lastContourRef = useRef<QuadCorners | null>(null);
+  const steadyTicksRef = useRef(0);
+  const lastAutoSnapAtRef = useRef(0);
+
+  // QR Scanner live state when captureMode === 'qr'
+  const [qrResult, setQrResult] = useState<{ rawValue: string; format: string } | null>(null);
+  const [qrCopied, setQrCopied] = useState(false);
+
+  const stopStream = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    setTorchOn(false);
+    setTorchSupported(false);
+  }, []);
+
+  const startCamera = useCallback(
+    async (preferredFacing: 'environment' | 'user', deviceId?: string, hd = true) => {
+      stopStream();
+      setCameraStatus('loading');
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setCameraStatus('error');
+        return;
+      }
+
+      const idealW = hd ? 1920 : 1280;
+      const idealH = hd ? 1080 : 720;
+
+      try {
+        const videoConstraints: MediaTrackConstraints = deviceId
+          ? { deviceId: { exact: deviceId }, width: { ideal: idealW }, height: { ideal: idealH } }
+          : {
+              facingMode: { ideal: preferredFacing },
+              width: { ideal: idealW },
+              height: { ideal: idealH },
+            };
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: videoConstraints,
+          audio: false,
+        });
+
+        streamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play().catch(() => {});
+        }
+
+        const track = stream.getVideoTracks()[0];
+        if (track && typeof track.getCapabilities === 'function') {
+          const caps = track.getCapabilities() as MediaTrackCapabilities & { torch?: boolean };
+          setTorchSupported(Boolean(caps?.torch));
+        }
+
+        const allDevices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+        const videoInputs = allDevices.filter((d) => d.kind === 'videoinput');
+        setDevices(videoInputs);
+
+        setCameraStatus('ready');
+      } catch {
+        setCameraStatus('error');
+      }
+    },
+    [stopStream]
+  );
+
+  useEffect(() => {
+    startCamera(facingMode, undefined, hdEnabled);
+    return () => {
+      stopStream();
+    };
+  }, [facingMode, hdEnabled, startCamera, stopStream]);
+
+  // Center selected mode button smoothly inside horizontal carousel
+  useEffect(() => {
+    const el = carouselRefs.current[captureMode];
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+  }, [captureMode]);
+
+  // Live QR/Barcode detection (BarcodeDetector + pure-JS jsQR fallback)
+  useEffect(() => {
+    if (captureMode !== 'qr' || cameraStatus !== 'ready') return;
+
+    const timer = setInterval(async () => {
+      const video = videoRef.current;
+      if (!video || video.readyState < 2) return;
+      const found = await decodeQrFromVideo(video);
+      if (found) {
+        setQrResult(found);
+      }
+    }, 450);
+
+    return () => clearInterval(timer);
+  }, [captureMode, cameraStatus]);
+
+  const handleSwitchCamera = async () => {
+    if (devices.length > 1) {
+      const nextIdx = (activeDeviceIndex + 1) % devices.length;
+      setActiveDeviceIndex(nextIdx);
+      await startCamera(facingMode, devices[nextIdx].deviceId, hdEnabled);
+    } else {
+      setFacingMode((prev) => (prev === 'environment' ? 'user' : 'environment'));
+    }
+  };
+
+  const handleToggleTorch = async () => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track) return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: next } as MediaTrackConstraintSet],
+      });
+      setTorchOn(next);
+    } catch {
+      setTorchSupported(false);
+    }
+  };
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 2200);
+  };
+
+  const routeAfterAdding = useCallback(
+    (addedId: string, countAdded = 1) => {
+      if (captureMode === 'id-card') {
+        if (countAdded >= 2) {
+          onNavigateBatchReview(addedId, true);
+        } else {
+          showToast(t.capturedToast);
+          if (idSideStep === 'front') {
+            setIdSideStep('back');
+          } else {
+            setIdSideStep('front');
+            onNavigateBatchReview(addedId, true);
+          }
+        }
+        return;
+      }
+
+      if (countAdded > 1) {
+        onNavigateBatchReview(addedId, false);
+        return;
+      }
+
+      if (captureMode === 'batch' || (subShootStyle === 'batch' && captureMode !== 'single')) {
+        showToast(t.capturedToast);
+        return;
+      }
+
+      switch (captureMode) {
+        case 'signature':
+          onNavigateEdit(addedId, 'signature');
+          break;
+        case 'smart-erase':
+          onNavigateEdit(addedId, 'retouch', 'erase');
+          break;
+        case 'timestamp':
+          onNavigateEdit(addedId, 'watermark');
+          break;
+        case 'to-word':
+        case 'ocr':
+          onNavigateOcr('word');
+          break;
+        case 'to-excel':
+          onNavigateOcr('excel');
+          break;
+        default:
+          onNavigateBatchReview(addedId, false);
+          break;
+      }
+    },
+    [captureMode, idSideStep, onNavigateBatchReview, onNavigateEdit, onNavigateOcr, subShootStyle, t.capturedToast]
+  );
+
+  const buildEnhancementsForMode = (): Partial<EnhancementSettings> | undefined => {
+    if (captureMode === 'whiteboard') {
+      return { filter: 'bw_contrast', shadowRemoval: 90, glareReduction: 60, contrast: 22 };
+    }
+    return undefined;
+  };
+
+  const handleCapture = async () => {
+    if (captureMode === 'qr') {
+      photoInputRef.current?.click();
+      return;
+    }
+
+    const video = videoRef.current;
+    if (!video || cameraStatus !== 'ready' || busy) return;
+
+    const w = video.videoWidth || 1280;
+    const h = video.videoHeight || 720;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.drawImage(video, 0, 0, w, h);
+    const dataUrl = canvas.toDataURL('image/jpeg', hdEnabled ? 0.94 : 0.86);
+
+    setFlashEffect(true);
+    setTimeout(() => setFlashEffect(false), 160);
+
+    setBusy(true);
+    try {
+      const role = captureMode === 'id-card' ? idSideStep : 'none';
+      const added = await onAddImage(dataUrl, {
+        autoCorners: true,
+        cardRole: role,
+        defaultEnhancements: buildEnhancementsForMode(),
+        timestampWatermark: captureMode === 'timestamp',
+      });
+      routeAfterAdding(added.id, 1);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCaptureRef = useRef<() => void>(() => {});
+  handleCaptureRef.current = () => {
+    void handleCapture();
+  };
+
+  // Live Real-time Document Contour Tracking + Optional Auto-Snap
+  useEffect(() => {
+    if (
+      cameraStatus !== 'ready' ||
+      captureMode === 'qr' ||
+      captureMode === 'id-card' ||
+      showSamples ||
+      busy
+    ) {
+      setLiveContour(null);
+      steadyTicksRef.current = 0;
+      return;
+    }
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const timer = setInterval(() => {
+      const video = videoRef.current;
+      if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+      const targetW = 192;
+      const targetH = Math.max(96, Math.round((video.videoHeight / video.videoWidth) * targetW));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      ctx.drawImage(video, 0, 0, targetW, targetH);
+      const quad = autoDetectDocumentCorners(canvas);
+
+      const isDefaultFallback = quad.every(
+        (pt, idx) =>
+          Math.abs(pt.x - DEFAULT_CORNERS[idx].x) < 0.015 &&
+          Math.abs(pt.y - DEFAULT_CORNERS[idx].y) < 0.015
+      );
+
+      if (isDefaultFallback) {
+        setLiveContour(null);
+        lastContourRef.current = null;
+        steadyTicksRef.current = 0;
+        return;
+      }
+
+      setLiveContour(quad);
+
+      if (autoSnap) {
+        const prev = lastContourRef.current;
+        if (prev) {
+          const maxDelta = Math.max(
+            ...quad.map((pt, i) => Math.hypot(pt.x - prev[i].x, pt.y - prev[i].y))
+          );
+          if (maxDelta < 0.026) {
+            steadyTicksRef.current += 1;
+          } else {
+            steadyTicksRef.current = 0;
+          }
+        } else {
+          steadyTicksRef.current = 1;
+        }
+        lastContourRef.current = quad;
+
+        const now = Date.now();
+        if (steadyTicksRef.current >= 3 && now - lastAutoSnapAtRef.current > 2600) {
+          steadyTicksRef.current = 0;
+          lastAutoSnapAtRef.current = now;
+          handleCaptureRef.current();
+        }
+      } else {
+        lastContourRef.current = quad;
+        steadyTicksRef.current = 0;
+      }
+    }, 350);
+
+    return () => clearInterval(timer);
+  }, [cameraStatus, captureMode, showSamples, busy, autoSnap]);
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    if (captureMode === 'qr') {
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = reject;
+          reader.readAsDataURL(files[0]);
+        });
+        const img = await loadImage(dataUrl);
+        const found = await decodeQrFromImage(img);
+        if (found) {
+          setQrResult(found);
+        } else {
+          showToast(isRtl ? 'لم يُعثر على رمز QR في الصورة' : 'No QR code detected');
+        }
+      } finally {
+        e.target.value = '';
+      }
+      return;
+    }
+
+    setBusy(true);
+    setUploadProgress({ done: 0, total: files.length });
+    let firstAddedId: string | null = null;
+    let totalAddedCount = 0;
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        if (isPdfFile(file)) {
+          const rendered = await renderPdfToImages(file, { scale: 1.65, maxPages: 30 });
+          for (let pIdx = 0; pIdx < rendered.length; pIdx++) {
+            const added = await onAddImage(rendered[pIdx].dataUrl, {
+              autoCorners: true,
+              title: `${file.name.replace(/\.pdf$/i, '')} - ${pIdx + 1}`,
+              defaultEnhancements: buildEnhancementsForMode(),
+              timestampWatermark: captureMode === 'timestamp',
+            });
+            if (!firstAddedId) firstAddedId = added.id;
+            totalAddedCount += 1;
+          }
+        } else {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+          });
+          const role =
+            captureMode === 'id-card'
+              ? i === 0
+                ? idSideStep
+                : idSideStep === 'front'
+                  ? 'back'
+                  : 'front'
+              : 'none';
+          const added = await onAddImage(dataUrl, {
+            autoCorners: true,
+            cardRole: role,
+            defaultEnhancements: buildEnhancementsForMode(),
+            timestampWatermark: captureMode === 'timestamp',
+          });
+          if (!firstAddedId) firstAddedId = added.id;
+          totalAddedCount += 1;
+        }
+        setUploadProgress({ done: i + 1, total: files.length });
+      }
+
+      if (firstAddedId) {
+        routeAfterAdding(firstAddedId, Math.max(1, totalAddedCount));
+      }
+    } finally {
+      setBusy(false);
+      setUploadProgress(null);
+      e.target.value = '';
+    }
+  };
+
+  const handleLoadSampleDoc = async () => {
+    setBusy(true);
+    try {
+      const sample = generateSampleDocument();
+      const added = await onAddImage(sample.dataUrl, {
+        suggestedCorners: sample.suggestedCorners,
+        title: isRtl ? 'مستند تجريبي' : 'Sample Document',
+        defaultEnhancements: buildEnhancementsForMode(),
+        timestampWatermark: captureMode === 'timestamp',
+      });
+      setShowSamples(false);
+      routeAfterAdding(added.id, 1);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLoadSampleCard = async (side: 'front' | 'back') => {
+    setBusy(true);
+    try {
+      const sample = generateSampleIdCard(side);
+      const added = await onAddImage(sample.dataUrl, {
+        suggestedCorners: sample.suggestedCorners,
+        cardRole: side,
+        title:
+          side === 'front'
+            ? isRtl
+              ? 'وجه البطاقة'
+              : 'ID Card Front'
+            : isRtl
+              ? 'ظهر البطاقة'
+              : 'ID Card Back',
+      });
+      setShowSamples(false);
+      onNavigateEdit(added.id, 'clean');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const modeHint = (() => {
+    switch (captureMode) {
+      case 'qr':
+        return isRtl
+          ? 'مسح رمز QR / الرمز الشريطي'
+          : 'Scan QR Code / Barcode';
+      case 'ocr':
+        return isRtl ? 'استخراج النصوص العربية والإنجليزية' : 'Bilingual Text Extraction';
+      case 'to-word':
+        return isRtl ? 'التصوير والتحويل المباشر إلى Word' : 'Scan directly to Word (.docx)';
+      case 'to-excel':
+        return isRtl ? 'استخراج الجداول إلى Excel (.csv)' : 'Extract Tables to Excel (.csv)';
+      case 'signature':
+        return isRtl ? 'التقاط المستند لإضافة توقيعك' : 'Capture document to sign';
+      case 'timestamp':
+        return isRtl ? 'إضافة التاريخ والوقت تلقائياً' : 'Auto Timestamp Watermark';
+      case 'whiteboard':
+        return isRtl ? 'تصوير السبورة وإزالة اللمعان' : 'Whiteboard & Glare Cleanup';
+      case 'smart-erase':
+        return isRtl ? 'التقاط لمحو الشوائب والعلامات' : 'Capture for Spot Eraser';
+      default:
+        return null;
+    }
+  })();
+
+  const showSingleBatchToggle =
+    captureMode === 'ocr' ||
+    captureMode === 'to-word' ||
+    captureMode === 'to-excel' ||
+    captureMode === 'timestamp';
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      {/* Immersive Dark Camera Studio (Full-Screen on Mobile matching Screenshots 1-5) */}
+      <div className="fixed inset-0 z-50 lg:static lg:inset-auto lg:z-auto lg:col-span-8 bg-slate-950 text-white lg:rounded-3xl overflow-hidden flex flex-col justify-between lg:min-h-[680px]">
+        {/* Hidden File Inputs */}
+        <input
+          ref={photoInputRef}
+          type="file"
+          accept="image/*"
+          multiple={captureMode !== 'qr'}
+          className="hidden"
+          onChange={handleFileUpload}
+        />
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*,application/pdf,.pdf"
+          multiple
+          className="hidden"
+          onChange={handleFileUpload}
+        />
+
+        {/* Top Camera Controls Bar (Matches Screenshots 1-5: Close, HD, Torch, Flip Camera, Auto-Snap, Samples) */}
+        <div className="px-4 py-3 flex items-center justify-between gap-2 bg-slate-950/90 z-20 shrink-0">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSwitchCamera}
+              aria-label={t.switchCamera}
+              className="min-h-[40px] min-w-[40px] rounded-xl hover:bg-white/10 text-white flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleTorch}
+              disabled={!torchSupported}
+              aria-label={torchOn ? t.flashOn : t.flashOff}
+              className={`min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                torchOn
+                  ? 'bg-amber-400 text-slate-950'
+                  : torchSupported
+                    ? 'hover:bg-white/10 text-white'
+                    : 'text-slate-600'
+              }`}
+            >
+              <Zap className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setHdEnabled((h) => !h)}
+              className={`min-h-[34px] px-2 rounded-lg border text-[11px] font-bold tracking-wider transition-colors cursor-pointer ${
+                hdEnabled
+                  ? 'border-white text-white bg-white/15'
+                  : 'border-slate-600 text-slate-400'
+              }`}
+            >
+              HD
+            </button>
+
+            {captureMode !== 'qr' && (
+              <button
+                type="button"
+                onClick={() => setAutoSnap((a) => !a)}
+                className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                  autoSnap
+                    ? 'border-teal-400 bg-teal-600 text-white'
+                    : 'border-slate-600 text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                {isRtl ? 'التقاط تلقائي' : 'Auto Snap'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowSamples((s) => !s)}
+              className={`min-h-[36px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                showSamples ? 'bg-teal-600 text-white' : 'bg-white/10 hover:bg-white/15 text-teal-300'
+              }`}
+            >
+              <Sparkles className="w-4 h-4" />
+              <span className="hidden sm:inline">{t.sampleBtn}</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={onCloseCamera}
+            aria-label={isRtl ? 'إغلاق الكاميرا' : 'Close Camera'}
+            className="min-h-[40px] min-w-[40px] rounded-xl hover:bg-white/10 text-white flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <X className="w-6 h-6" />
+          </button>
+        </div>
+
+        {/* Camera Viewfinder Area */}
+        <div className="relative flex-1 bg-slate-950 overflow-hidden flex items-center justify-center">
+          <video
+            ref={videoRef}
+            playsInline
+            muted
+            autoPlay
+            className={`w-full h-full object-cover ${cameraStatus === 'ready' ? 'opacity-100' : 'opacity-0'}`}
+          />
+
+          {flashEffect && <div className="absolute inset-0 bg-white/80 pointer-events-none z-20" />}
+
+          {/* Top Floating Context Hint (Matches Screenshot 1 & 5) */}
+          {modeHint && cameraStatus === 'ready' && (
+            <div className="absolute top-3 inset-x-4 flex justify-center pointer-events-none z-10">
+              <div className="bg-slate-950/75 backdrop-blur-md border border-white/15 text-white text-xs sm:text-sm font-medium px-4 py-2 rounded-2xl text-center">
+                {modeHint}
+              </div>
+            </div>
+          )}
+
+          {/* Mode-Specific Viewfinder Overlays */}
+          {cameraStatus === 'ready' && (
+            <div className="absolute inset-0 pointer-events-none flex items-center justify-center p-6">
+              {captureMode === 'qr' ? (
+                <div className="flex flex-col items-center gap-5">
+                  <div className="w-56 h-56 sm:w-64 sm:h-64 relative">
+                    <div className="absolute top-0 left-0 w-9 h-9 border-t-4 border-l-4 border-white" />
+                    <div className="absolute top-0 right-0 w-9 h-9 border-t-4 border-r-4 border-white" />
+                    <div className="absolute bottom-0 left-0 w-9 h-9 border-b-4 border-l-4 border-white" />
+                    <div className="absolute bottom-0 right-0 w-9 h-9 border-b-4 border-r-4 border-white" />
+                    <div className="absolute inset-x-2 top-1/2 h-0.5 bg-gradient-to-r from-transparent via-teal-400 to-transparent shadow-[0_0_12px_#2dd4bf]" />
+                  </div>
+                  {torchSupported && (
+                    <button
+                      type="button"
+                      onClick={handleToggleTorch}
+                      className="pointer-events-auto min-h-[40px] px-4 py-1.5 rounded-2xl bg-white/20 hover:bg-white/30 backdrop-blur-md text-white text-xs font-semibold flex items-center gap-1.5"
+                    >
+                      <Flashlight className="w-4 h-4" />
+                      <span>{isRtl ? 'إشعال الضوء' : 'Turn On Torch'}</span>
+                    </button>
+                  )}
+                </div>
+              ) : captureMode === 'id-card' ? (
+                <div className="w-full max-w-[330px] aspect-[85.6/54] border-2 border-teal-400/90 rounded-xl relative shadow-[0_0_0_9999px_rgba(2,6,23,0.48)]">
+                  <div className="absolute -top-9 inset-x-0 text-center">
+                    <span className="inline-block bg-slate-950/85 text-white text-xs font-medium px-3 py-1 rounded-xl">
+                      {idSideStep === 'front' ? t.idStepFront : t.idStepBack}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="w-[84%] h-[82%] border border-white/25 rounded-xl relative">
+                  <div className="absolute -top-0.5 -left-0.5 w-6 h-6 border-t-4 border-l-4 border-teal-400 rounded-tl-lg" />
+                  <div className="absolute -top-0.5 -right-0.5 w-6 h-6 border-t-4 border-r-4 border-teal-400 rounded-tr-lg" />
+                  <div className="absolute -bottom-0.5 -left-0.5 w-6 h-6 border-b-4 border-l-4 border-teal-400 rounded-bl-lg" />
+                  <div className="absolute -bottom-0.5 -right-0.5 w-6 h-6 border-b-4 border-r-4 border-teal-400 rounded-br-lg" />
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Live Detected Document Edge Polygon Overlay */}
+          {cameraStatus === 'ready' && liveContour && captureMode !== 'qr' && captureMode !== 'id-card' && (
+            <svg
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              className="absolute inset-0 w-full h-full pointer-events-none z-10"
+            >
+              <polygon
+                points={liveContour
+                  .map((pt) => `${(pt.x * 100).toFixed(2)},${(pt.y * 100).toFixed(2)}`)
+                  .join(' ')}
+                fill="rgba(20, 184, 166, 0.14)"
+                stroke="#2dd4bf"
+                strokeWidth="0.65"
+                strokeLinejoin="round"
+              />
+              {liveContour.map((pt, i) => (
+                <circle
+                  key={i}
+                  cx={(pt.x * 100).toFixed(2)}
+                  cy={(pt.y * 100).toFixed(2)}
+                  r="1.2"
+                  fill="#2dd4bf"
+                  stroke="#0f172a"
+                  strokeWidth="0.35"
+                />
+              ))}
+            </svg>
+          )}
+
+          {/* Front/Back Switcher for ID Card Mode */}
+          {captureMode === 'id-card' && cameraStatus === 'ready' && (
+            <div className="absolute bottom-4 inset-x-0 flex justify-center z-10">
+              <div className="bg-slate-950/80 backdrop-blur-md rounded-2xl p-1 flex items-center gap-1 border border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setIdSideStep('front')}
+                  className={`min-h-[36px] px-4 rounded-xl text-xs font-semibold transition-colors ${
+                    idSideStep === 'front' ? 'bg-teal-600 text-white' : 'text-slate-300'
+                  }`}
+                >
+                  {isRtl ? 'الوجه' : 'Front'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIdSideStep('back')}
+                  className={`min-h-[36px] px-4 rounded-xl text-xs font-semibold transition-colors ${
+                    idSideStep === 'back' ? 'bg-teal-600 text-white' : 'text-slate-300'
+                  }`}
+                >
+                  {isRtl ? 'الظهر' : 'Back'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Single / Batch Sub-toggle inside OCR / Word / Excel / Timestamp (Screenshot 5) */}
+          {showSingleBatchToggle && cameraStatus === 'ready' && (
+            <div className="absolute bottom-4 inset-x-0 flex justify-center z-10">
+              <div className="bg-slate-950/80 backdrop-blur-md rounded-2xl p-1 flex items-center gap-1 border border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setSubShootStyle('batch')}
+                  className={`min-h-[34px] px-4 rounded-xl text-xs font-semibold transition-colors ${
+                    subShootStyle === 'batch' ? 'bg-white/25 text-white' : 'text-slate-300'
+                  }`}
+                >
+                  {isRtl ? 'دفعة' : 'Batch'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubShootStyle('single')}
+                  className={`min-h-[34px] px-4 rounded-xl text-xs font-semibold transition-colors ${
+                    subShootStyle === 'single' ? 'bg-white/25 text-white' : 'text-slate-300'
+                  }`}
+                >
+                  {isRtl ? 'فردي' : 'Single'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Scanned QR Result Floating Card */}
+          {captureMode === 'qr' && qrResult && (
+            <div className="absolute bottom-4 inset-x-4 z-20 bg-slate-900/95 backdrop-blur-md border border-teal-500/40 rounded-2xl p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between text-xs text-teal-300 font-mono-num">
+                <span>{qrResult.format.toUpperCase()}</span>
+                <button
+                  type="button"
+                  onClick={() => setQrResult(null)}
+                  className="text-slate-400 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p dir="ltr" className="text-sm font-semibold text-white break-all">
+                {qrResult.rawValue}
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(qrResult.rawValue).catch(() => {});
+                    setQrCopied(true);
+                    setTimeout(() => setQrCopied(false), 1800);
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold flex items-center gap-1.5"
+                >
+                  {qrCopied ? <Check className="w-3.5 h-3.5 text-teal-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{qrCopied ? (isRtl ? 'تم النسخ' : 'Copied') : isRtl ? 'نسخ' : 'Copy'}</span>
+                </button>
+                {/^https?:\/\//i.test(qrResult.rawValue) && (
+                  <a
+                    href={qrResult.rawValue.trim()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[38px] px-3 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>{isRtl ? 'فتح الرابط' : 'Open Link'}</span>
+                  </a>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Camera Error / Unavailable Fallback */}
+          {cameraStatus === 'error' && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-slate-900 text-white">
+              <div className="w-14 h-14 rounded-2xl bg-slate-800 flex items-center justify-center mb-3 text-teal-400">
+                <Camera className="w-7 h-7" />
+              </div>
+              <h3 className="text-base font-bold mb-1.5">{t.cameraUnavailableTitle}</h3>
+              <p className="text-xs sm:text-sm text-slate-300 max-w-sm leading-relaxed mb-5">
+                {t.cameraUnavailableDesc}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => photoInputRef.current?.click()}
+                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-sm font-medium flex items-center gap-2 transition-colors"
+                >
+                  <ImagePlus className="w-4 h-4" />
+                  <span>{t.uploadFiles}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSamples(true)}
+                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-sm font-medium flex items-center gap-2 transition-colors"
+                >
+                  <Sparkles className="w-4 h-4 text-teal-400" />
+                  <span>{t.sampleBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => startCamera(facingMode, undefined, hdEnabled)}
+                  className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-700 hover:bg-slate-800 text-slate-200 text-sm font-medium flex items-center gap-2 transition-colors"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>{t.retryCamera}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Toast feedback */}
+          {toast && (
+            <div className="absolute top-16 inset-x-0 flex justify-center z-20 pointer-events-none">
+              <div className="bg-teal-700 text-white text-xs font-medium px-4 py-2 rounded-xl shadow-lg flex items-center gap-1.5">
+                <Check className="w-4 h-4" />
+                <span>{toast}</span>
+              </div>
+            </div>
+          )}
+
+          {/* Auto-cropping & enhancement progress overlay */}
+          {uploadProgress && (
+            <div className="absolute inset-0 bg-slate-950/85 backdrop-blur-sm z-30 flex flex-col items-center justify-center p-6 text-center text-white">
+              <div className="w-10 h-10 border-4 border-teal-400 border-t-transparent rounded-full animate-spin mb-3" />
+              <p className="text-sm font-bold">
+                {isRtl
+                  ? 'جاري تحديد الحواف بالذكاء الاصطناعي والمعاينة...'
+                  : 'Detecting document edges with AI...'}
+              </p>
+              <p className="text-xs text-slate-300 mt-1 font-mono-num">
+                {uploadProgress.done} / {uploadProgress.total}
+              </p>
+            </div>
+          )}
+
+          {/* Sample Images Modal Drawer inside Viewfinder */}
+          {showSamples && (
+            <div className="absolute inset-0 z-30 bg-slate-950/90 backdrop-blur-md p-4 flex flex-col justify-end sm:justify-center">
+              <div className="bg-slate-900 border border-slate-700 rounded-3xl p-4 space-y-3 max-w-lg mx-auto w-full">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-white">{t.samplesTitle}</h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowSamples(false)}
+                    className="min-h-[36px] min-w-[36px] rounded-xl bg-slate-800 text-slate-300 flex items-center justify-center"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-2">
+                  <button
+                    type="button"
+                    onClick={handleLoadSampleDoc}
+                    disabled={busy}
+                    className="p-3 rounded-xl border border-slate-700 hover:border-teal-500 bg-slate-800/70 text-start transition-colors"
+                  >
+                    <span className="block text-sm font-semibold text-white">{t.sampleDocName}</span>
+                    <span className="block text-xs text-slate-400 mt-0.5">{t.sampleDocDesc}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleLoadSampleCard('front')}
+                    disabled={busy}
+                    className="p-3 rounded-xl border border-slate-700 hover:border-teal-500 bg-slate-800/70 text-start transition-colors"
+                  >
+                    <span className="block text-sm font-semibold text-white">{t.sampleIdFrontName}</span>
+                    <span className="block text-xs text-slate-400 mt-0.5">{t.sampleIdFrontDesc}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setBusy(true);
+                      try {
+                        await onLoadSampleIdPair();
+                        setShowSamples(false);
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    disabled={busy}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-semibold"
+                  >
+                    {t.loadBothIdSamples}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+          {/* Live Batch Preview Action Bar after capturing batch shots */}
+          {pages.length > 0 && captureMode !== 'qr' && (captureMode === 'batch' || subShootStyle === 'batch') && (
+            <div className="absolute bottom-4 inset-x-4 flex justify-center z-20 pointer-events-none">
+              <button
+                type="button"
+                onClick={() => onNavigateBatchReview(pages[pages.length - 1].id, false)}
+                className="pointer-events-auto min-h-[44px] px-4 py-2 rounded-2xl bg-teal-600 hover:bg-teal-500 text-white text-xs sm:text-sm font-bold shadow-xl flex items-center gap-2.5 border border-teal-300/40 cursor-pointer"
+              >
+                <img
+                  src={pages[pages.length - 1].processedDataUrl}
+                  alt="Batch Preview"
+                  className="w-7 h-7 rounded-lg object-cover border border-white/50 bg-white"
+                />
+                <span>
+                  {isRtl
+                    ? `معاينة حية وتحديد الحدود (${pages.length}) ✓`
+                    : `Live Batch Preview (${pages.length}) ✓`}
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Horizontal Scrollable Mode Carousel (Matches Screenshots 1-5) */}
+        <div className="bg-slate-950 border-t border-white/10 pt-2 pb-1 px-2 shrink-0">
+          <div className="flex items-center gap-5 overflow-x-auto no-scrollbar px-4">
+            {CAROUSEL_MODES.map((item) => {
+              const active = captureMode === item.id;
+              return (
+                <button
+                  key={item.id}
+                  ref={(el) => {
+                    carouselRefs.current[item.id] = el;
+                  }}
+                  type="button"
+                  onClick={() => {
+                    setQrResult(null);
+                    onChangeMode(item.id);
+                    if (item.id === 'id-card') setIdSideStep('front');
+                  }}
+                  className={`flex flex-col items-center gap-1 py-1.5 px-1 shrink-0 transition-colors cursor-pointer ${
+                    active ? 'text-teal-400' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <span
+                    className={`w-5 h-0.5 rounded-full transition-opacity ${
+                      active ? 'bg-teal-400 opacity-100' : 'opacity-0'
+                    }`}
+                  />
+                  <span className="text-xs sm:text-sm font-semibold whitespace-nowrap">
+                    {isRtl ? item.labelAr : item.labelEn}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Bottom Dark Shutter Action Dock (Matches Screenshots 1, 3, 4, 5) */}
+        <div className="bg-slate-950 px-4 pt-2 pb-5 pb-safe flex items-center justify-between gap-2 shrink-0">
+          {/* End-side on LTR / Start-side on RTL: Import Files & Photos */}
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={busy}
+              className="flex flex-col items-center gap-1 text-slate-200 hover:text-white min-w-[54px] cursor-pointer"
+            >
+              <FolderInput className="w-5 h-5" />
+              <span className="text-[10px] font-medium whitespace-nowrap">
+                {isRtl ? 'استيراد ملفات' : 'Import Files'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => photoInputRef.current?.click()}
+              disabled={busy}
+              className="flex flex-col items-center gap-1 text-slate-200 hover:text-white min-w-[54px] cursor-pointer"
+            >
+              <ImagePlus className="w-5 h-5" />
+              <span className="text-[10px] font-medium whitespace-nowrap">
+                {isRtl ? 'استيراد صور' : 'Import Photos'}
+              </span>
+            </button>
+          </div>
+
+          {/* Center Shutter Button */}
+          {captureMode === 'qr' ? (
+            <button
+              type="button"
+              onClick={() => photoInputRef.current?.click()}
+              className="min-h-[54px] px-5 rounded-full bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg cursor-pointer"
+            >
+              <QrCode className="w-5 h-5" />
+              <span>{isRtl ? 'فحص صورة QR' : 'Scan QR Image'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleCapture}
+              disabled={cameraStatus !== 'ready' || busy}
+              aria-label={t.shutter}
+              className={`w-[68px] h-[68px] rounded-full flex items-center justify-center transition-transform active:scale-95 shrink-0 p-1 border-[3px] ${
+                cameraStatus === 'ready'
+                  ? 'border-teal-400 cursor-pointer'
+                  : 'border-slate-700 opacity-50 cursor-not-allowed'
+              }`}
+            >
+              <span className="w-full h-full rounded-full bg-white block" />
+            </button>
+          )}
+
+          {/* Pages Stack + All Features */}
+          <div className="flex items-center gap-4">
+            {pages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowBatchSheet(true)}
+                className="lg:hidden relative flex flex-col items-center gap-1 text-slate-200 hover:text-white min-w-[50px] cursor-pointer"
+              >
+                <img
+                  src={pages[pages.length - 1].processedDataUrl}
+                  alt="Batch"
+                  className="w-6 h-6 rounded object-cover border border-teal-400"
+                />
+                <span className="text-[10px] font-mono-num text-teal-300 font-bold">
+                  {pages.length} {isRtl ? 'صفحة' : 'pg'}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onOpenTools}
+              className="flex flex-col items-center gap-1 text-slate-200 hover:text-white min-w-[54px] cursor-pointer"
+            >
+              <LayoutGrid className="w-5 h-5" />
+              <span className="text-[10px] font-medium whitespace-nowrap">
+                {isRtl ? 'كل المميزات' : 'All Tools'}
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Desktop Batch Management Side Panel / Mobile Slide-Up Batch Sheet */}
+      <div
+        className={`${
+          showBatchSheet
+            ? 'fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-end lg:static lg:bg-transparent lg:block'
+            : 'hidden lg:block'
+        } lg:col-span-4`}
+      >
+        <div className="w-full bg-white border border-slate-200 rounded-t-3xl lg:rounded-3xl p-4 space-y-4 max-h-[82vh] lg:max-h-[680px] flex flex-col text-slate-900">
+          <div className="flex items-center justify-between gap-2 shrink-0">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">{t.batchStripTitle}</h2>
+              <p className="text-xs text-slate-500 font-mono-num">
+                {pages.length} {isRtl ? 'صفحة جاهزة' : 'pages ready'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {pages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowBatchSheet(false);
+                    onNavigateBatchReview(activePageId ?? pages[0].id, captureMode === 'id-card');
+                  }}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{isRtl ? `معاينة الحواف (${pages.length})` : `Review (${pages.length})`}</span>
+                </button>
+              )}
+              {pages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowBatchSheet(false);
+                    onNavigateEdit(activePageId ?? pages[0].id, 'clean');
+                  }}
+                  className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {pages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowBatchSheet(false);
+                    onNavigateCardA4();
+                  }}
+                  className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium flex items-center gap-1 cursor-pointer"
+                >
+                  <CreditCard className="w-3.5 h-3.5 text-teal-700" />
+                </button>
+              )}
+              {showBatchSheet && (
+                <button
+                  type="button"
+                  onClick={() => setShowBatchSheet(false)}
+                  className="lg:hidden min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {pages.length === 0 ? (
+            <div className="py-12 px-4 text-center border border-dashed border-slate-200 rounded-2xl bg-slate-50/70">
+              <Layers className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+              <p className="text-sm font-medium text-slate-700">
+                {isRtl ? 'لم يتم التقاط صفحات بعد' : 'No scanned pages yet'}
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                {isRtl
+                  ? 'اختر الوضع من شريط الكاميرا أو استورد صوراً أو جرّب الصور الجاهزة.'
+                  : 'Pick a mode in the camera bar, import gallery photos, or try built-in samples.'}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5 overflow-y-auto pe-1 flex-1">
+              {pages.map((page, index) => {
+                const isActive = page.id === activePageId;
+                return (
+                  <div
+                    key={page.id}
+                    onClick={() => onSelectPage(page.id)}
+                    className={`p-2.5 rounded-xl border transition-colors cursor-pointer flex items-center gap-3 ${
+                      isActive
+                        ? 'border-teal-600 bg-teal-50/40'
+                        : 'border-slate-200 hover:border-slate-300 bg-white'
+                    }`}
+                  >
+                    <img
+                      src={page.processedDataUrl}
+                      alt={page.title}
+                      className="w-14 h-18 object-cover rounded-lg border border-slate-200 shrink-0 bg-slate-100"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-mono-num font-semibold text-teal-700">
+                          {String(index + 1).padStart(2, '0')}
+                        </span>
+                        <p className="text-sm font-semibold text-slate-900 truncate">{page.title}</p>
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5 font-mono-num">
+                        {page.processedWidth}×{page.processedHeight}
+                        {page.cardRole !== 'none' && (
+                          <>
+                            {' · '}
+                            <span className="text-teal-700 font-medium">
+                              {page.cardRole === 'front'
+                                ? isRtl
+                                  ? 'وجه البطاقة'
+                                  : 'Card Front'
+                                : isRtl
+                                  ? 'ظهر البطاقة'
+                                  : 'Card Back'}
+                            </span>
+                          </>
+                        )}
+                      </p>
+
+                      <div
+                        className="flex items-center gap-1 mt-2 flex-wrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowBatchSheet(false);
+                            onNavigateEdit(page.id, 'clean');
+                          }}
+                          className="min-h-[34px] px-2.5 py-1 rounded-lg bg-teal-700 hover:bg-teal-600 text-white text-xs font-medium flex items-center gap-1 transition-colors"
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5" />
+                          <span>{t.goToEdit}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onRotatePage(page.id)}
+                          aria-label={t.rotate}
+                          className="min-h-[34px] min-w-[34px] p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center"
+                        >
+                          <RotateCw className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onMovePage(page.id, -1)}
+                          disabled={index === 0}
+                          aria-label={t.moveEarlier}
+                          className="min-h-[34px] min-w-[34px] p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-35 text-slate-700 flex items-center justify-center"
+                        >
+                          {isRtl ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronLeft className="w-3.5 h-3.5" />}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onMovePage(page.id, 1)}
+                          disabled={index === pages.length - 1}
+                          aria-label={t.moveLater}
+                          className="min-h-[34px] min-w-[34px] p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-35 text-slate-700 flex items-center justify-center"
+                        >
+                          {isRtl ? <ChevronLeft className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onDeletePage(page.id)}
+                          aria-label={t.delete}
+                          className="min-h-[34px] min-w-[34px] p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 flex items-center justify-center"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

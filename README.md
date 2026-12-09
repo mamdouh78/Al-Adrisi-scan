@@ -1,11 +1,27 @@
-<div align="center">
+# الإدريسي سكان | Al-Idrisi Scan
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+ماسح ضوئي ذكي للمستندات والبطاقات الشخصية مع إزالة الظلال وتعديل المنظور وتنسيق البطاقات بحجم 1:1 على ورق A4 وضغط PDF واستخراج النصوص إلى Word و Excel، من تصميم **م. ممدوح إدريس**.
 
-  <h1>Built with AI Studio</h2>
+---
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## 1. بناء ملف أندرويد (.apk) تلقائياً عبر GitHub Actions
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+تم تجهيز المشروع باستخدام **Capacitor** لإنتاج ملف `.apk` جاهز للتثبيت على أندرويد مباشرة:
 
-</div>
+1. ارفع المشروع إلى مستودعك على **GitHub** (فرع `main` أو `master`).
+2. افتح تبويب **Actions** داخل المستودع.
+3. اختر **`Build Android APK`** واضغط **Run workflow** (أو يبدأ تلقائياً عند الرفع).
+4. بعد انتهاء البناء، افتح التشغيل ونزّل **`al-idrisi-scan-apk`** من قسم **Artifacts**.
+
+---
+
+## 2. بناء برنامج تثبيت ويندوز (.exe) تلقائياً عبر GitHub Actions
+
+تم تجهيز المشروع باستخدام **Electron** و **NSIS Installer** لإنتاج ملف تثبيت ويندوز تقليدي (`Al-Idrisi-Scan-Setup-1.2.0.exe`) يثبّت التطبيق كأي برنامج عادي مع اختصار على سطح المكتب وقائمة ابدأ ومزيل تثبيت:
+
+1. من تبويب **Actions** في مستودعك على **GitHub**، اختر **`Build Windows Installer (.exe)`** واضغط **Run workflow** (أو يعمل تلقائياً عند الرفع).
+2. بعد انتهاء البناء على خادم `windows-latest`، انزل لقسم **Artifacts** وحمّل **`al-idrisi-scan-windows-exe`** ثم فك الضغط وشغّل ملف `.exe` للتثبيت على الكمبيوتر.
+
+### ملاحظة حول استخراج النصوص (OCR) في نسختي APK و EXE
+- جميع أدوات التصوير بالكاميرا، القص التلقائي، إزالة الظلال، بطاقة A4، ضغط PDF، تصدير Word اليدوي، الأرشفة المحلية، والمزامنة مع Google Drive تعمل مباشرة دون خادم.
+- لتشغيل **استخراج النصوص التلقائي بالذكاء الاصطناعي** داخل الـ APK أو EXE، أدخل رابط الخادم المنشور في خانة `api_base_url` عند تشغيل **Run workflow**، أو أضفه من داخل التطبيق عبر **أنا ← المزيد من الإعدادات ← رابط خادم OCR السحابي**.

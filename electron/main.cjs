@@ -1,0 +1,375 @@
+const { app, BrowserWindow, session, shell, Menu } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const express = require('express');
+const dotenv = require('dotenv');
+
+let mainWindow = null;
+let localServer = null;
+
+function loadDesktopEnv() {
+  const userEnvPath = path.join(app.getPath('userData'), '.env');
+  if (fs.existsSync(userEnvPath)) {
+    dotenv.config({ path: userEnvPath });
+  }
+}
+
+async function startEmbeddedServer() {
+  const expressApp = express();
+  expressApp.use(express.json({ limit: '25mb' }));
+
+  const pkgPath = path.join(__dirname, '..', 'package.json');
+  const distDir = path.join(__dirname, '..', 'dist');
+
+  expressApp.get('/api/health', (_req, res) => {
+    res.json({ ok: true, desktop: true });
+  });
+
+  expressApp.get('/api/version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+      const rawVersion = pkg.version || '1.2.0';
+      res.json({
+        version: `v${rawVersion}`,
+        rawVersion,
+        appName: 'الإدريسي سكان',
+        serverTime: new Date().toISOString(),
+      });
+    } catch {
+      res.json({
+        version: 'v1.2.0',
+        rawVersion: '1.2.0',
+        appName: 'الإدريسي سكان',
+        serverTime: new Date().toISOString(),
+      });
+    }
+  });
+
+  expressApp.post('/api/ocr', async (req, res) => {
+    try {
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+        res.status(503).json({
+          error: 'API_KEY_NOT_CONFIGURED',
+          message: 'GEMINI_API_KEY is not configured locally. Set Cloud OCR Server URL in Settings.',
+        });
+        return;
+      }
+
+      const {
+        imageBase64,
+        mimeType = 'image/jpeg',
+        languageHint = 'auto',
+        outputFormat = 'text',
+      } = req.body || {};
+
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
+        res.status(400).json({ error: 'MISSING_IMAGE', message: 'Image data is required.' });
+        return;
+      }
+
+      const { GoogleGenAI, ThinkingLevel } = await import('@google/genai');
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+      const cleanedBase64 = imageBase64.includes(',')
+        ? imageBase64.split(',')[1]
+        : imageBase64;
+
+      const langInstruction =
+        languageHint === 'ar'
+          ? 'The document is primarily in Arabic (may contain English numbers/terms).'
+          : languageHint === 'en'
+            ? 'The document is primarily in English.'
+            : 'The document may contain Arabic, English, or both languages mixed.';
+
+      const prompt =
+        outputFormat === 'csv'
+          ? [
+              'Extract any tables, invoices, forms, or key-value rows from this scanned image into clean RFC-4180 CSV.',
+              langInstruction,
+              'Return ONLY raw CSV rows without markdown code fences or commentary.',
+            ].join(' ')
+          : [
+              'Extract all readable text accurately from this scanned document or ID card image.',
+              langInstruction,
+              'For Arabic text, ensure accurate spelling, numerals, and right-to-left line structure without reversing words.',
+              'Return ONLY the extracted text cleanly formatted without markdown code fences or extra commentary.',
+            ].join(' ');
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: typeof mimeType === 'string' ? mimeType : 'image/jpeg',
+                data: cleanedBase64,
+              },
+            },
+            { text: prompt },
+          ],
+        },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction:
+            'You are a high-precision bilingual Arabic and English OCR engine. Output only the exact extracted text faithfully.',
+        },
+      });
+
+      res.json({ text: (response.text || '').trim() });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'OCR processing failed.';
+      res.status(500).json({ error: 'OCR_FAILED', message });
+    }
+  });
+
+  expressApp.post('/api/detect-edges', async (req, res) => {
+    try {
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+        res.status(503).json({
+          error: 'API_KEY_NOT_CONFIGURED',
+          message: 'GEMINI_API_KEY is not configured locally.',
+        });
+        return;
+      }
+
+      const { imageBase64, mimeType = 'image/jpeg' } = req.body || {};
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
+        res.status(400).json({ error: 'MISSING_IMAGE', message: 'Image data is required.' });
+        return;
+      }
+
+      const { GoogleGenAI, ThinkingLevel, Type } = await import('@google/genai');
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+      const cleanedBase64 = imageBase64.includes(',')
+        ? imageBase64.split(',')[1]
+        : imageBase64;
+
+      const pointSchema = {
+        type: Type.OBJECT,
+        properties: {
+          x: { type: Type.NUMBER },
+          y: { type: Type.NUMBER },
+        },
+        required: ['x', 'y'],
+      };
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: typeof mimeType === 'string' ? mimeType : 'image/jpeg',
+                data: cleanedBase64,
+              },
+            },
+            {
+              text: [
+                'Detect the exact 4 outer corners of the primary physical document, paper sheet, receipt, book page, or ID card in this photograph.',
+                'CRITICAL: Tightly follow ONLY the physical edges of the paper or card itself. Completely exclude any surrounding desk, table, floor, fingers, or background outside the paper/card.',
+                'Return normalized coordinates in [0.0, 1.0] for topLeft, topRight, bottomRight, bottomLeft.',
+              ].join(' '),
+            },
+          ],
+        },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              topLeft: pointSchema,
+              topRight: pointSchema,
+              bottomRight: pointSchema,
+              bottomLeft: pointSchema,
+              foundDocument: { type: Type.BOOLEAN },
+            },
+            required: ['topLeft', 'topRight', 'bottomRight', 'bottomLeft', 'foundDocument'],
+          },
+          systemInstruction:
+            'You are a precision computer-vision document edge locator. Return exact normalized quadrilateral corner coordinates hugging only the document border.',
+        },
+      });
+
+      const parsed = JSON.parse((response.text || '{}').trim());
+      if (!parsed.topLeft || !parsed.topRight || !parsed.bottomRight || !parsed.bottomLeft) {
+        res.status(422).json({ error: 'INVALID_EDGES', message: 'Could not resolve 4 corners.' });
+        return;
+      }
+
+      res.json({
+        topLeft: parsed.topLeft,
+        topRight: parsed.topRight,
+        bottomRight: parsed.bottomRight,
+        bottomLeft: parsed.bottomLeft,
+        foundDocument: parsed.foundDocument !== false,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Edge detection failed.';
+      res.status(500).json({ error: 'EDGE_DETECT_FAILED', message });
+    }
+  });
+
+  expressApp.post('/api/translate', async (req, res) => {
+    try {
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+        res.status(503).json({
+          error: 'API_KEY_NOT_CONFIGURED',
+          message: 'GEMINI_API_KEY is not configured locally.',
+        });
+        return;
+      }
+
+      const { text, targetLang = 'en' } = req.body || {};
+      if (!text || typeof text !== 'string' || !text.trim()) {
+        res.status(400).json({ error: 'MISSING_TEXT', message: 'Text is required.' });
+        return;
+      }
+
+      const { GoogleGenAI, ThinkingLevel } = await import('@google/genai');
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const langNames = {
+        ar: 'Arabic',
+        en: 'English',
+        fr: 'French',
+        de: 'German',
+        es: 'Spanish',
+        tr: 'Turkish',
+      };
+      const targetName = langNames[String(targetLang)] || 'English';
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: [
+          `Translate the following extracted document text accurately into ${targetName}.`,
+          'Preserve line breaks, paragraphs, headings, and numbers naturally.',
+          'Return ONLY the translated text without commentary or markdown fences.',
+          '',
+          text.slice(0, 24000),
+        ].join('\n'),
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction:
+            'You are a professional bilingual document translator. Output only the clean faithful translation.',
+        },
+      });
+
+      res.json({ translatedText: (response.text || '').trim() });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Translation failed.';
+      res.status(500).json({ error: 'TRANSLATE_FAILED', message });
+    }
+  });
+
+  expressApp.use(express.static(distDir));
+  expressApp.get('*', (_req, res) => {
+    res.sendFile(path.join(distDir, 'index.html'));
+  });
+
+  return new Promise((resolve, reject) => {
+    const server = expressApp.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      if (addr && typeof addr === 'object') {
+        localServer = server;
+        resolve(`http://127.0.0.1:${addr.port}`);
+      } else {
+        reject(new Error('Failed to bind local desktop server port'));
+      }
+    });
+    server.on('error', reject);
+  });
+}
+
+function createMainWindow(startUrl) {
+  const iconPath = path.join(__dirname, '..', 'desktop-assets', 'icon.png');
+  mainWindow = new BrowserWindow({
+    width: 1220,
+    height: 820,
+    minWidth: 380,
+    minHeight: 620,
+    title: 'الإدريسي سكان | Al-Idrisi Scan',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    autoHideMenuBar: true,
+    backgroundColor: '#f8fafc',
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  Menu.setApplicationMenu(null);
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (
+      url.startsWith('https://accounts.google.com') ||
+      url.startsWith('http://127.0.0.1:')
+    ) {
+      return { action: 'allow' };
+    }
+    shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  mainWindow.loadURL(startUrl);
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(async () => {
+    loadDesktopEnv();
+
+    session.defaultSession.setPermissionRequestHandler(
+      (_webContents, permission, callback) => {
+        const allowed = new Set([
+          'media',
+          'mediaKeySystem',
+          'clipboard-read',
+          'clipboard-sanitized-write',
+        ]);
+        callback(allowed.has(permission));
+      }
+    );
+
+    const serverUrl = await startEmbeddedServer();
+    createMainWindow(serverUrl);
+  });
+
+  app.on('window-all-closed', () => {
+    if (localServer) {
+      try {
+        localServer.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
+  });
+}

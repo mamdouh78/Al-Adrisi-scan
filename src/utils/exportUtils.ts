@@ -1,0 +1,427 @@
+import { jsPDF } from 'jspdf';
+import { AlignmentType, Document, HeadingLevel, Packer, Paragraph, TextRun } from 'docx';
+import PptxGenJS from 'pptxgenjs';
+import { CardA4Config, CompressionLevel, ScannedPage } from '../types';
+import { loadImage } from './imageProcessing';
+
+export const A4_WIDTH_MM = 210;
+export const A4_HEIGHT_MM = 297;
+
+export const COMPRESSION_SETTINGS: Record<
+  CompressionLevel,
+  { dpi: number; jpegQuality: number; maxPx: number }
+> = {
+  high: { dpi: 96, jpegQuality: 0.42, maxPx: 920 },
+  medium: { dpi: 155, jpegQuality: 0.72, maxPx: 1450 },
+  print: { dpi: 280, jpegQuality: 0.93, maxPx: 2300 },
+};
+
+function drawCutGuides(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  pxPerMm: number
+) {
+  const tick = 4.5 * pxPerMm;
+  ctx.save();
+  ctx.strokeStyle = '#64748b';
+  ctx.lineWidth = Math.max(1, 0.32 * pxPerMm);
+  ctx.setLineDash([2.2 * pxPerMm, 1.8 * pxPerMm]);
+  ctx.strokeRect(x, y, w, h);
+
+  ctx.setLineDash([]);
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = Math.max(1.2, 0.38 * pxPerMm);
+  const corners: [number, number, number, number][] = [
+    [x, y, -1, -1],
+    [x + w, y, 1, -1],
+    [x + w, y + h, 1, 1],
+    [x, y + h, -1, 1],
+  ];
+  for (const [cx, cy, dx, dy] of corners) {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + dx * tick, cy);
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx, cy + dy * tick);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+export async function renderCardA4Canvas(
+  config: CardA4Config,
+  frontSrc: string | null,
+  backSrc: string | null,
+  dpi = 200
+): Promise<HTMLCanvasElement> {
+  const pxPerMm = dpi / 25.4;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(A4_WIDTH_MM * pxPerMm);
+  canvas.height = Math.round(A4_HEIGHT_MM * pxPerMm);
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const scale = config.scalePercent / 100;
+  const cwMm = config.cardWidthMm * scale;
+  const chMm = config.cardHeightMm * scale;
+  const cwPx = cwMm * pxPerMm;
+  const chPx = chMm * pxPerMm;
+
+  const drawSlot = async (src: string | null, posMm: { xMm: number; yMm: number }) => {
+    const x = posMm.xMm * pxPerMm;
+    const y = posMm.yMm * pxPerMm;
+    if (src) {
+      const img = await loadImage(src);
+      ctx.drawImage(img, x, y, cwPx, chPx);
+    } else {
+      ctx.save();
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = Math.max(1, 0.35 * pxPerMm);
+      ctx.strokeRect(x, y, cwPx, chPx);
+      ctx.restore();
+    }
+    if (config.showCutGuides) {
+      drawCutGuides(ctx, x, y, cwPx, chPx, pxPerMm);
+    }
+  };
+
+  await drawSlot(frontSrc, config.frontPos);
+  await drawSlot(backSrc, config.backPos);
+
+  return canvas;
+}
+
+async function compressDataUrl(
+  src: string,
+  maxPx: number,
+  quality: number
+): Promise<{ dataUrl: string; width: number; height: number }> {
+  const img = await loadImage(src);
+  const scale = Math.min(maxPx / img.naturalWidth, maxPx / img.naturalHeight, 1);
+  const w = Math.max(1, Math.round(img.naturalWidth * scale));
+  const h = Math.max(1, Math.round(img.naturalHeight * scale));
+
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+
+  return {
+    dataUrl: c.toDataURL('image/jpeg', quality),
+    width: w,
+    height: h,
+  };
+}
+
+export interface PdfGenerationResult {
+  blob: Blob;
+  sizeBytes: number;
+  baselineBytes: number;
+  savingsPercent: number;
+  pageDataUrls: string[];
+}
+
+export async function generatePdfFromImages(
+  imageSources: string[],
+  compression: CompressionLevel
+): Promise<PdfGenerationResult> {
+  const settings = COMPRESSION_SETTINGS[compression];
+  const pdf = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+    compress: true,
+  });
+
+  const marginMm = 10;
+  const maxW = A4_WIDTH_MM - marginMm * 2;
+  const maxH = A4_HEIGHT_MM - marginMm * 2;
+
+  let baselineBytes = 0;
+
+  for (let i = 0; i < imageSources.length; i++) {
+    if (i > 0) pdf.addPage('a4', 'portrait');
+    const src = imageSources[i];
+    // Estimate raw/high-quality baseline size from source data URL bytes
+    const rawPart = src.includes(',') ? src.split(',')[1] : src;
+    baselineBytes += Math.max(20000, Math.round((rawPart.length * 3) / 4) * 1.15);
+
+    const compressed = await compressDataUrl(src, settings.maxPx, settings.jpegQuality);
+    const ratio = Math.min(maxW / compressed.width, maxH / compressed.height);
+    const drawW = compressed.width * ratio;
+    const drawH = compressed.height * ratio;
+    const x = (A4_WIDTH_MM - drawW) / 2;
+    const y = (A4_HEIGHT_MM - drawH) / 2;
+    pdf.addImage(compressed.dataUrl, 'JPEG', x, y, drawW, drawH, undefined, 'FAST');
+  }
+
+  const blob = pdf.output('blob');
+  const sizeBytes = blob.size;
+  const effectiveBaseline = Math.max(sizeBytes, Math.round(baselineBytes));
+  const savingsPercent =
+    effectiveBaseline > 0
+      ? Math.max(0, Math.round(((effectiveBaseline - sizeBytes) / effectiveBaseline) * 100))
+      : 0;
+
+  return {
+    blob,
+    sizeBytes,
+    baselineBytes: effectiveBaseline,
+    savingsPercent,
+    pageDataUrls: imageSources,
+  };
+}
+
+export async function generatePdfBlob(
+  pages: ScannedPage[],
+  cardConfig: CardA4Config,
+  source: 'pages' | 'card-a4',
+  compression: CompressionLevel
+): Promise<PdfGenerationResult> {
+  const settings = COMPRESSION_SETTINGS[compression];
+
+  if (source === 'card-a4') {
+    const frontPage = pages.find((p) => p.id === cardConfig.frontPageId) ?? null;
+    const backPage = pages.find((p) => p.id === cardConfig.backPageId) ?? null;
+
+    // Render high-res reference sheet for future recompression & baseline calculation
+    const printCanvas = await renderCardA4Canvas(
+      cardConfig,
+      frontPage?.processedDataUrl ?? null,
+      backPage?.processedDataUrl ?? null,
+      COMPRESSION_SETTINGS.print.dpi
+    );
+    const highResDataUrl = printCanvas.toDataURL('image/jpeg', 0.95);
+    const rawPart = highResDataUrl.split(',')[1] ?? '';
+    const baselineBytes = Math.max(80000, Math.round((rawPart.length * 3) / 4));
+
+    const a4Canvas =
+      compression === 'print'
+        ? printCanvas
+        : await renderCardA4Canvas(
+            cardConfig,
+            frontPage?.processedDataUrl ?? null,
+            backPage?.processedDataUrl ?? null,
+            settings.dpi
+          );
+
+    const pdf = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+      compress: true,
+    });
+    const jpegUrl = a4Canvas.toDataURL('image/jpeg', settings.jpegQuality);
+    pdf.addImage(jpegUrl, 'JPEG', 0, 0, A4_WIDTH_MM, A4_HEIGHT_MM, undefined, 'FAST');
+
+    const blob = pdf.output('blob');
+    const sizeBytes = blob.size;
+    const effectiveBaseline = Math.max(sizeBytes, baselineBytes);
+    const savingsPercent = Math.max(
+      0,
+      Math.round(((effectiveBaseline - sizeBytes) / effectiveBaseline) * 100)
+    );
+
+    return {
+      blob,
+      sizeBytes,
+      baselineBytes: effectiveBaseline,
+      savingsPercent,
+      pageDataUrls: [highResDataUrl],
+    };
+  }
+
+  return generatePdfFromImages(
+    pages.map((p) => p.processedDataUrl),
+    compression
+  );
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function buildDocxBlob(
+  sections: { title: string; text: string }[],
+  isRtl: boolean
+): Promise<{ blob: Blob; sizeBytes: number }> {
+  const children: Paragraph[] = [];
+
+  sections.forEach((sec, idx) => {
+    if (sections.length > 1 || sec.title) {
+      children.push(
+        new Paragraph({
+          heading: HeadingLevel.HEADING_2,
+          bidirectional: isRtl,
+          alignment: isRtl ? AlignmentType.RIGHT : AlignmentType.LEFT,
+          spacing: { before: idx === 0 ? 0 : 280, after: 120 },
+          children: [
+            new TextRun({
+              text: sec.title,
+              bold: true,
+              size: 28,
+              rightToLeft: isRtl,
+            }),
+          ],
+        })
+      );
+    }
+
+    const lines = sec.text.split(/\r?\n/);
+    for (const line of lines) {
+      const hasArabic = /[\u0600-\u06FF]/.test(line);
+      const lineRtl = hasArabic || (isRtl && line.trim().length > 0);
+      children.push(
+        new Paragraph({
+          bidirectional: lineRtl,
+          alignment: lineRtl ? AlignmentType.RIGHT : AlignmentType.LEFT,
+          spacing: { after: 100, line: 340 },
+          children: [
+            new TextRun({
+              text: line || ' ',
+              size: 24,
+              rightToLeft: lineRtl,
+            }),
+          ],
+        })
+      );
+    }
+  });
+
+  const doc = new Document({
+    sections: [
+      {
+        properties: {},
+        children,
+      },
+    ],
+  });
+
+  const blob = await Packer.toBlob(doc);
+  return { blob, sizeBytes: blob.size };
+}
+
+export async function exportLongVerticalImage(
+  pages: ScannedPage[],
+  filename = 'al-idrisi-long-scan.jpg'
+): Promise<void> {
+  if (pages.length === 0) return;
+  const targetWidth = 1200;
+  const loaded = await Promise.all(pages.map((p) => loadImage(p.processedDataUrl)));
+  const heights = loaded.map((img) =>
+    Math.round((img.naturalHeight / Math.max(1, img.naturalWidth)) * targetWidth)
+  );
+  const gap = 18;
+  const totalHeight =
+    heights.reduce((sum, h) => sum + h, 0) + Math.max(0, pages.length - 1) * gap;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetWidth;
+  canvas.height = Math.min(16000, Math.max(100, totalHeight));
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  let y = 0;
+  for (let i = 0; i < loaded.length; i++) {
+    ctx.drawImage(loaded[i], 0, y, targetWidth, heights[i]);
+    y += heights[i] + gap;
+  }
+
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.9)
+  );
+  if (blob) {
+    triggerBlobDownload(blob, filename);
+  }
+}
+
+export function buildCsvBlob(csvText: string): { blob: Blob; sizeBytes: number } {
+  const bom = '\uFEFF';
+  const blob = new Blob([bom + csvText], { type: 'text/csv;charset=utf-8;' });
+  return { blob, sizeBytes: blob.size };
+}
+
+export async function exportPagesToPptx(
+  pages: ScannedPage[],
+  filename = 'al-idrisi-slides.pptx'
+): Promise<{ blob: Blob; sizeBytes: number }> {
+  const pptx = new PptxGenJS();
+  pptx.layout = 'LAYOUT_16x9';
+  pptx.author = 'Eng. Mamdouh Idris - Al-Idrisi Scan';
+  pptx.title = 'Al-Idrisi Scan Presentation';
+
+  const slideW = 10;
+  const slideH = 5.625;
+  const pad = 0.28;
+  const maxW = slideW - pad * 2;
+  const maxH = slideH - pad * 2;
+
+  for (const page of pages) {
+    const slide = pptx.addSlide();
+    slide.background = { color: 'F8FAFC' };
+    const img = await loadImage(page.processedDataUrl);
+    const ratio = Math.min(maxW / Math.max(1, img.naturalWidth), maxH / Math.max(1, img.naturalHeight));
+    const drawW = img.naturalWidth * ratio;
+    const drawH = img.naturalHeight * ratio;
+    const x = (slideW - drawW) / 2;
+    const y = (slideH - drawH) / 2;
+
+    slide.addImage({
+      data: page.processedDataUrl,
+      x,
+      y,
+      w: drawW,
+      h: drawH,
+    });
+  }
+
+  const out = (await pptx.write({ outputType: 'blob' })) as Blob;
+  triggerBlobDownload(out, filename);
+  return { blob: out, sizeBytes: out.size };
+}
+
+export async function shareBlobOrDownload(
+  blob: Blob,
+  filename: string,
+  title = 'الإدريسي سكان'
+): Promise<'shared' | 'downloaded'> {
+  try {
+    const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function' &&
+      typeof navigator.canShare === 'function' &&
+      navigator.canShare({ files: [file] })
+    ) {
+      await navigator.share({ files: [file], title });
+      return 'shared';
+    }
+  } catch {
+    // Fallback to direct download below
+  }
+  triggerBlobDownload(blob, filename);
+  return 'downloaded';
+}
+
