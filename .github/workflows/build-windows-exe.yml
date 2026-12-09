@@ -32,7 +32,9 @@ jobs:
           node-version: '22'
 
       - name: Install Node dependencies
-        run: npm install --legacy-peer-deps --no-audit --no-fund
+        run: |
+          rm -f bun.lock package-lock.json
+          npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Build web assets (dist)
         env:
