@@ -55,8 +55,9 @@ jobs:
 
       - name: Generate & configure Capacitor Android project
         run: |
+          npx cap init "الإدريسي سكان" "com.alidrisi.scan" --web-dir dist --yes || true
           if [ ! -d "android" ]; then
-            npx cap add android
+            npx cap add android --force
           fi
           node scripts/configure-android.mjs
           npx cap sync android
