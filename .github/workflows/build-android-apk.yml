@@ -59,6 +59,7 @@ jobs:
           if [ ! -d "android" ]; then
             npx cap add android --force
           fi
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > android/local.properties
           node scripts/configure-android.mjs
           npx cap sync android
 

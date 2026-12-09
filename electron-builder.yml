@@ -1,13 +1,13 @@
 appId: com.alidrisi.scan
 productName: Al-Idrisi Scan
 copyright: Copyright © 2026 Eng. Mamdouh Idris
+compression: maximum
 directories:
   output: dist-desktop
   buildResources: desktop-assets
 files:
   - dist/**/*
   - electron/**/*
-  - desktop-assets/**/*
   - package.json
 asar: true
 win:
