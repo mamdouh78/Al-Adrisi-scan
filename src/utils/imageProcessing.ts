@@ -15,12 +15,12 @@ export const FULL_CORNERS: QuadCorners = [
 ];
 
 export const DEFAULT_ENHANCEMENTS: EnhancementSettings = {
-  filter: 'enhanced_color',
+  filter: 'original',
   shadowRemoval: 65,
   glareReduction: 25,
   brightness: 4,
-  contrast: 12,
-  sharpness: 25,
+  contrast: 8,
+  sharpness: 22,
 };
 
 export function loadImage(src: string): Promise<HTMLImageElement> {
@@ -583,6 +583,18 @@ function applyEnhancements(canvas: HTMLCanvasElement, settings: EnhancementSetti
           b *= 0.88;
         }
       }
+    } else if (filter === 'grayscale') {
+      let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      // Clean archival grayscale: brighten off-white paper slightly while preserving halftone ink depth
+      if (lum > 208) {
+        const t = Math.min(1, (lum - 208) / 36);
+        lum = lum + (255 - lum) * t * 0.85;
+      } else if (lum < 120) {
+        lum = Math.max(0, lum * 0.84);
+      }
+      r = lum;
+      g = lum;
+      b = lum;
     } else if (filter === 'bw_contrast') {
       let lum = 0.299 * r + 0.587 * g + 0.114 * b;
       // High-contrast document S-curve

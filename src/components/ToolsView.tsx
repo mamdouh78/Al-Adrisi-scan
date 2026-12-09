@@ -17,6 +17,7 @@ import {
   Minimize2,
   PenTool,
   Presentation,
+  Printer,
   QrCode,
   RotateCcw,
   ScanText,
@@ -54,7 +55,8 @@ export type ToolActionId =
   | 'scan-books'
   | 'whiteboard'
   | 'timestamp-stamp'
-  | 'qr-scan';
+  | 'qr-scan'
+  | 'print-doc';
 
 interface ToolsViewProps {
   lang: Language;
@@ -184,6 +186,13 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           icon: Minimize2,
           bg: 'bg-amber-50',
           fg: 'text-amber-600',
+        },
+        {
+          id: 'print-doc',
+          label: isRtl ? 'طباعة المستندات' : 'Print Pages',
+          icon: Printer,
+          bg: 'bg-slate-100',
+          fg: 'text-slate-800',
         },
         {
           id: 'app-lock',

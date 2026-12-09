@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Camera,
   Check,
   CheckCheck,
   ChevronLeft,
@@ -7,7 +8,12 @@ import {
   CreditCard,
   Crop,
   Eye,
+  FolderOpen,
+  ImagePlus,
   Maximize2,
+  Pencil,
+  Plus,
+  Printer,
   RotateCw,
   SlidersHorizontal,
   Sparkles,
@@ -27,11 +33,18 @@ interface BatchReviewViewProps {
   lang: Language;
   pages: ScannedPage[];
   activePageId: string | null;
+  activeBatchName?: string | null;
   preferCardNext?: boolean;
   onSelectPage: (id: string) => void;
   onUpdatePage: (id: string, updater: (prev: ScannedPage) => ScannedPage) => void;
   onRotatePage: (id: string) => void;
   onDeletePage: (id: string) => void;
+  onMovePage?: (id: string, delta: -1 | 1) => void;
+  onReorderPage?: (fromId: string, toId: string) => void;
+  onApplyFilterToAll?: (filter: FilterPreset) => void;
+  onStartRetakePage?: (pageId: string) => void;
+  onReplacePageFromFile?: (pageId: string, file: File) => Promise<void>;
+  onPrintBatch?: () => void;
   onApproveAllAndContinue: (target: 'edit' | 'export' | 'card-a4') => void;
   onBackToCapture: () => void;
 }
@@ -40,11 +53,18 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
   lang,
   pages,
   activePageId,
+  activeBatchName,
   preferCardNext = false,
   onSelectPage,
   onUpdatePage,
   onRotatePage,
   onDeletePage,
+  onMovePage,
+  onReorderPage,
+  onApplyFilterToAll,
+  onStartRetakePage,
+  onReplacePageFromFile,
+  onPrintBatch,
   onApproveAllAndContinue,
   onBackToCapture,
 }) => {
@@ -69,9 +89,13 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
   const [mobileMode, setMobileMode] = useState<'crop' | 'preview'>('crop');
   const [detectingAi, setDetectingAi] = useState(false);
   const [detectingAllAi, setDetectingAllAi] = useState(false);
+  const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
 
   const previewSeqRef = useRef(0);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
 
   // Sync draftCorners when switching active page
   useEffect(() => {
@@ -228,16 +252,77 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
 
   return (
     <div className="space-y-4">
+      <input
+        ref={replaceInputRef}
+        type="file"
+        accept="image/*,application/pdf,.pdf"
+        className="hidden"
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          if (file && activePage && onReplacePageFromFile) {
+            await onReplacePageFromFile(activePage.id, file);
+          }
+          e.target.value = '';
+        }}
+      />
+
       {/* Top Batch Review Header */}
       <div className="bg-white border border-slate-200 rounded-2xl p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-0.5">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-base sm:text-lg font-display font-extrabold text-slate-900">
               {isRtl ? 'تحديد الحواف بالذكاء الاصطناعي والمعاينة الحية' : 'AI Edge Crop & Live Preview'}
             </h1>
+            {activeBatchName && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 text-[11px] font-bold">
+                <FolderOpen className="w-3 h-3" />
+                <span className="max-w-[160px] truncate">{activeBatchName}</span>
+              </span>
+            )}
             <span className="text-xs font-mono-num font-bold text-teal-700">
               {activeIndex + 1} / {pages.length}
             </span>
+            {editingTitle ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const trimmed = titleDraft.trim();
+                  if (trimmed) {
+                    onUpdatePage(activePage.id, (prev) => ({ ...prev, title: trimmed }));
+                  }
+                  setEditingTitle(false);
+                }}
+                className="flex items-center gap-1"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={titleDraft}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onBlur={() => {
+                    const trimmed = titleDraft.trim();
+                    if (trimmed) {
+                      onUpdatePage(activePage.id, (prev) => ({ ...prev, title: trimmed }));
+                    }
+                    setEditingTitle(false);
+                  }}
+                  className="min-h-[30px] px-2 rounded-lg border border-teal-600 text-xs font-bold text-slate-900 focus:outline-none"
+                />
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setTitleDraft(activePage.title);
+                  setEditingTitle(true);
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+                title={isRtl ? 'تسمية الصفحة' : 'Rename page'}
+              >
+                <span className="max-w-[140px] truncate">{activePage.title}</span>
+                <Pencil className="w-3 h-3 text-slate-500" />
+              </button>
+            )}
           </div>
           <p className="text-xs text-slate-500">
             {isRtl
@@ -313,6 +398,28 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
             <RotateCw className="w-4 h-4" />
             <span className="hidden sm:inline">{isRtl ? 'تدوير' : 'Rotate'}</span>
           </button>
+
+          {onStartRetakePage && (
+            <button
+              type="button"
+              onClick={() => onStartRetakePage(activePage.id)}
+              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Camera className="w-4 h-4" />
+              <span>{isRtl ? 'إعادة التقاط' : 'Retake'}</span>
+            </button>
+          )}
+
+          {onReplacePageFromFile && (
+            <button
+              type="button"
+              onClick={() => replaceInputRef.current?.click()}
+              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <ImagePlus className="w-4 h-4 text-teal-700" />
+              <span className="hidden sm:inline">{isRtl ? 'استبدال صورة' : 'Replace'}</span>
+            </button>
+          )}
 
           {pages.length > 0 && (
             <button
@@ -441,28 +548,42 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
             )}
           </div>
 
-          {/* Quick Filter Strip right inside Live Preview */}
-          <div className="grid grid-cols-3 gap-1.5">
-            {(
-              [
-                { id: 'enhanced_color', label: isRtl ? 'ألوان محسّنة' : 'Enhanced' },
-                { id: 'bw_contrast', label: isRtl ? 'أبيض وأسود' : 'B&W Crisp' },
-                { id: 'original', label: isRtl ? 'الأصلي' : 'Original' },
-              ] as const
-            ).map((opt) => (
+          {/* Quick 4-Filter Strip right inside Live Preview */}
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              {(
+                [
+                  { id: 'original', label: isRtl ? 'الأصلي + الظل' : 'Original Clean' },
+                  { id: 'enhanced_color', label: isRtl ? 'ألوان محسّنة' : 'Enhanced' },
+                  { id: 'grayscale', label: isRtl ? 'رمادي للأرشيف' : 'Grayscale' },
+                  { id: 'bw_contrast', label: isRtl ? 'أبيض وأسود' : 'B&W Print' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleFilterChange(opt.id)}
+                  className={`min-h-[38px] px-2 py-1.5 rounded-xl border text-[11px] font-semibold transition-colors cursor-pointer ${
+                    activePage.enhancements.filter === opt.id
+                      ? 'bg-teal-700 text-white border-teal-700'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            {pages.length > 1 && onApplyFilterToAll && (
               <button
-                key={opt.id}
                 type="button"
-                onClick={() => handleFilterChange(opt.id)}
-                className={`min-h-[38px] px-2 py-1.5 rounded-xl border text-[11px] font-semibold transition-colors cursor-pointer ${
-                  activePage.enhancements.filter === opt.id
-                    ? 'bg-teal-700 text-white border-teal-700'
-                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                }`}
+                onClick={() => onApplyFilterToAll(activePage.enhancements.filter)}
+                className="w-full min-h-[34px] px-3 py-1 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-[11px] font-semibold transition-colors cursor-pointer"
               >
-                {opt.label}
+                {isRtl
+                  ? `تطبيق هذا الفلتر على كل الصفحات (${pages.length})`
+                  : `Apply filter to all ${pages.length} pages`}
               </button>
-            ))}
+            )}
           </div>
         </div>
       </div>
@@ -485,15 +606,29 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
               {pages.map((p, idx) => {
                 const isSelected = p.id === activePage.id;
                 return (
-                  <button
+                  <div
                     key={p.id}
-                    type="button"
-                    onClick={() => onSelectPage(p.id)}
+                    draggable
+                    onDragStart={() => setDraggedPageId(p.id)}
+                    onDragOver={(e) => {
+                      if (draggedPageId && draggedPageId !== p.id) {
+                        e.preventDefault();
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggedPageId && draggedPageId !== p.id && onReorderPage) {
+                        onReorderPage(draggedPageId, p.id);
+                      }
+                      setDraggedPageId(null);
+                    }}
+                    onDragEnd={() => setDraggedPageId(null)}
                     className={`relative p-1.5 rounded-xl border flex items-center gap-2 shrink-0 transition-colors cursor-pointer ${
                       isSelected
                         ? 'border-teal-700 bg-teal-50'
                         : 'border-slate-200 bg-white hover:bg-slate-50'
-                    }`}
+                    } ${draggedPageId === p.id ? 'opacity-50' : ''}`}
+                    onClick={() => onSelectPage(p.id)}
                   >
                     <img
                       src={p.id === activePage.id && livePreviewUrl ? livePreviewUrl : p.processedDataUrl}
@@ -513,8 +648,30 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
                             ? 'مراجعة'
                             : 'Review'}
                       </span>
+                      {onMovePage && (
+                        <div className="flex items-center gap-1 mt-1" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => onMovePage(p.id, -1)}
+                            aria-label={isRtl ? 'تقديم' : 'Move earlier'}
+                            className="w-5 h-5 rounded bg-slate-100 hover:bg-slate-200 disabled:opacity-30 flex items-center justify-center text-slate-700"
+                          >
+                            {isRtl ? <ChevronRight className="w-3 h-3" /> : <ChevronLeft className="w-3 h-3" />}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === pages.length - 1}
+                            onClick={() => onMovePage(p.id, 1)}
+                            aria-label={isRtl ? 'تأخير' : 'Move later'}
+                            className="w-5 h-5 rounded bg-slate-100 hover:bg-slate-200 disabled:opacity-30 flex items-center justify-center text-slate-700"
+                          >
+                            {isRtl ? <ChevronLeft className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                          </button>
+                        </div>
+                      )}
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -562,6 +719,26 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
                   ? `موافق على الكل (${pages.length}) ومتابعة`
                   : `Approve All (${pages.length})`}
               </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onBackToCapture}
+            className="min-h-[48px] px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4 text-teal-700" />
+            <span>{isRtl ? 'إضافة صور للمجلد' : 'Add Photos'}</span>
+          </button>
+
+          {onPrintBatch && (
+            <button
+              type="button"
+              onClick={onPrintBatch}
+              className="min-h-[48px] px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Printer className="w-4 h-4 text-teal-700" />
+              <span>{isRtl ? 'طباعة' : 'Print'}</span>
             </button>
           )}
 

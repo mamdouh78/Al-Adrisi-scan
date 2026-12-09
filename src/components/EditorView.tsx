@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Brush,
+  Camera,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -10,8 +11,13 @@ import {
   Eye,
   EyeOff,
   FileDown,
+  FolderOpen,
+  ImagePlus,
   Maximize2,
   PenTool,
+  Pencil,
+  Plus,
+  Printer,
   RotateCcw,
   RotateCw,
   ScanText,
@@ -51,6 +57,7 @@ interface EditorViewProps {
   t: TranslationSchema['edit'];
   pages: ScannedPage[];
   activePage: ScannedPage | null;
+  activeBatchName?: string | null;
   requestedSubTab?: EditorSubTab | null;
   requestedRetouchTool?: 'erase' | 'blur' | null;
   onClearEditorIntent?: () => void;
@@ -58,6 +65,10 @@ interface EditorViewProps {
   onUpdatePage: (id: string, updater: (prev: ScannedPage) => ScannedPage) => void;
   onRotatePage: (id: string) => void;
   onAssignCardRole: (id: string, role: 'front' | 'back') => void;
+  onApplyEnhancementsToAll?: (enhancements: EnhancementSettings) => void;
+  onStartRetakePage?: (id: string) => void;
+  onReplacePageFromFile?: (id: string, file: File) => Promise<void>;
+  onPrintPages?: () => void;
   onGoCapture: () => void;
   onGoExport: () => void;
   onGoOcr: () => void;
@@ -69,6 +80,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
   t,
   pages,
   activePage,
+  activeBatchName,
   requestedSubTab,
   requestedRetouchTool,
   onClearEditorIntent,
@@ -76,6 +88,10 @@ export const EditorView: React.FC<EditorViewProps> = ({
   onUpdatePage,
   onRotatePage,
   onAssignCardRole,
+  onApplyEnhancementsToAll,
+  onStartRetakePage,
+  onReplacePageFromFile,
+  onPrintPages,
   onGoCapture,
   onGoExport,
   onGoOcr,
@@ -91,10 +107,13 @@ export const EditorView: React.FC<EditorViewProps> = ({
   const [detectingAi, setDetectingAi] = useState(false);
   const [liveCropPreviewUrl, setLiveCropPreviewUrl] = useState<string>('');
   const [renderingLiveCrop, setRenderingLiveCrop] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
 
   const retouchOverlayRef = useRef<HTMLDivElement | null>(null);
   const liveCropTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const liveCropSeqRef = useRef(0);
+  const replaceFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (requestedSubTab) {
@@ -286,11 +305,89 @@ export const EditorView: React.FC<EditorViewProps> = ({
   const filterOptions: { id: FilterPreset; label: string }[] = [
     { id: 'original', label: t.filterOriginal },
     { id: 'enhanced_color', label: t.filterEnhanced },
+    { id: 'grayscale', label: t.filterGrayscale },
     { id: 'bw_contrast', label: t.filterBW },
   ];
 
+  const commitTitleEdit = () => {
+    const trimmed = titleDraft.trim();
+    if (trimmed && trimmed !== activePage.title) {
+      onUpdatePage(activePage.id, (prev) => ({ ...prev, title: trimmed }));
+    }
+    setEditingTitle(false);
+  };
+
   return (
     <div className="space-y-4">
+      <input
+        ref={replaceFileInputRef}
+        type="file"
+        accept="image/*,application/pdf,.pdf"
+        className="hidden"
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          if (file && onReplacePageFromFile) {
+            await onReplacePageFromFile(activePage.id, file);
+          }
+          e.target.value = '';
+        }}
+      />
+
+      {/* Quick Page Title Rename & Desktop Keyboard Shortcut Hint Bar */}
+      <div className="bg-white border border-slate-200 rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          {activeBatchName && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 text-[11px] font-bold shrink-0">
+              <FolderOpen className="w-3 h-3" />
+              <span className="max-w-[150px] truncate">{activeBatchName}</span>
+            </span>
+          )}
+          {editingTitle ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                commitTitleEdit();
+              }}
+              className="flex items-center gap-1.5"
+            >
+              <input
+                type="text"
+                autoFocus
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={commitTitleEdit}
+                className="min-h-[34px] px-2.5 rounded-lg border border-teal-600 text-xs sm:text-sm font-bold text-slate-900 focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="min-h-[34px] px-2.5 rounded-lg bg-teal-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+              </button>
+            </form>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setTitleDraft(activePage.title);
+                setEditingTitle(true);
+              }}
+              className="flex items-center gap-1.5 text-sm font-bold text-slate-900 hover:text-teal-700 cursor-pointer truncate"
+              title={lang === 'ar' ? 'إعادة تسمية الصفحة' : 'Rename page'}
+            >
+              <span className="truncate">{activePage.title}</span>
+              <Pencil className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            </button>
+          )}
+        </div>
+        <span className="hidden lg:inline-flex items-center gap-2 text-[11px] text-slate-500 font-mono-num">
+          <span>[R] {lang === 'ar' ? 'تدوير' : 'Rotate'}</span>
+          <span>·</span>
+          <span>[1-4] {lang === 'ar' ? 'فلاتر' : 'Filters'}</span>
+          <span>·</span>
+          <span>[Ctrl+P] {lang === 'ar' ? 'طباعة' : 'Print'}</span>
+        </span>
+      </div>
       {/* Page Selector Bar when multiple pages exist */}
       {pages.length > 1 && (
         <div className="bg-white border border-slate-200 rounded-2xl p-2 flex items-center justify-between gap-2">
@@ -433,12 +530,12 @@ export const EditorView: React.FC<EditorViewProps> = ({
 
           {/* Quick Bottom Bar Under Canvas */}
           <div className="bg-white border border-slate-200 rounded-2xl px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               {subTab !== 'perspective' && (
                 <button
                   type="button"
                   onClick={() => setShowOriginal((prev) => !prev)}
-                  className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                  className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
                     showOriginal
                       ? 'bg-teal-700 text-white'
                       : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
@@ -459,10 +556,38 @@ export const EditorView: React.FC<EditorViewProps> = ({
               <button
                 type="button"
                 onClick={() => onRotatePage(activePage.id)}
-                className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium flex items-center gap-1.5 transition-colors"
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 <RotateCw className="w-4 h-4" />
-                <span>{lang === 'ar' ? 'تدوير 90°' : 'Rotate 90°'}</span>
+                <span>{lang === 'ar' ? 'تدوير' : 'Rotate'}</span>
+              </button>
+              {onStartRetakePage && (
+                <button
+                  type="button"
+                  onClick={() => onStartRetakePage(activePage.id)}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>{lang === 'ar' ? 'إعادة التقاط' : 'Retake'}</span>
+                </button>
+              )}
+              {onReplacePageFromFile && (
+                <button
+                  type="button"
+                  onClick={() => replaceFileInputRef.current?.click()}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <ImagePlus className="w-4 h-4 text-teal-700" />
+                  <span className="hidden sm:inline">{lang === 'ar' ? 'استبدال' : 'Replace'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onGoCapture}
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{lang === 'ar' ? 'إضافة صفحة' : 'Add Page'}</span>
               </button>
               <span className="text-xs text-slate-500 font-mono-num hidden sm:inline">
                 {activePage.processedWidth} × {activePage.processedHeight} px
@@ -618,13 +743,13 @@ export const EditorView: React.FC<EditorViewProps> = ({
             {/* 2. Clean & Filters Tab */}
             {subTab === 'clean' && (
               <div className="space-y-4">
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   {filterOptions.map((opt) => (
                     <button
                       key={opt.id}
                       type="button"
                       onClick={() => updateEnhancement('filter', opt.id)}
-                      className={`min-h-[44px] px-2.5 py-2 rounded-xl border text-xs font-semibold transition-colors ${
+                      className={`min-h-[44px] px-2.5 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
                         activePage.enhancements.filter === opt.id
                           ? 'bg-teal-700 text-white border-teal-700'
                           : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -677,19 +802,33 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   />
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdatePage(activePage.id, (prev) => ({
-                      ...prev,
-                      enhancements: DEFAULT_ENHANCEMENTS,
-                    }))
-                  }
-                  className="w-full min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                  <span>{t.resetAdjustments}</span>
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdatePage(activePage.id, (prev) => ({
+                        ...prev,
+                        enhancements: DEFAULT_ENHANCEMENTS,
+                      }))
+                    }
+                    className="flex-1 min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>{t.resetAdjustments}</span>
+                  </button>
+                  {pages.length > 1 && onApplyEnhancementsToAll && (
+                    <button
+                      type="button"
+                      onClick={() => onApplyEnhancementsToAll(activePage.enhancements)}
+                      className="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Sparkles className="w-4 h-4 text-teal-700" />
+                      <span>
+                        {lang === 'ar' ? `تطبيق على الكل (${pages.length})` : `Apply All (${pages.length})`}
+                      </span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -907,11 +1046,21 @@ export const EditorView: React.FC<EditorViewProps> = ({
             )}
 
             {/* Quick Finish Actions */}
-            <div className="pt-4 border-t border-slate-200 grid grid-cols-2 gap-2.5">
+            <div className="pt-4 border-t border-slate-200 grid grid-cols-3 gap-2">
+              {onPrintPages && (
+                <button
+                  type="button"
+                  onClick={onPrintPages}
+                  className="min-h-[46px] px-2.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Printer className="w-4 h-4 shrink-0 text-teal-700" />
+                  <span className="truncate">{lang === 'ar' ? 'طباعة' : 'Print'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onGoExport}
-                className="min-h-[46px] px-3 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                className="min-h-[46px] px-2.5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
                 <FileDown className="w-4 h-4 shrink-0" />
                 <span className="truncate">{lang === 'ar' ? 'تصدير PDF' : 'Export PDF'}</span>
@@ -919,7 +1068,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
               <button
                 type="button"
                 onClick={onGoOcr}
-                className="min-h-[46px] px-3 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                className="min-h-[46px] px-2.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
                 <ScanText className="w-4 h-4 shrink-0" />
                 <span className="truncate">{lang === 'ar' ? 'استخراج Word' : 'Text & Word'}</span>

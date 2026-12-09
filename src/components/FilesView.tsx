@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
+  Camera,
   Check,
   Cloud,
   CloudOff,
@@ -10,6 +11,7 @@ import {
   FileText,
   Folder,
   FolderInput,
+  FolderOpen,
   FolderPlus,
   ImagePlus,
   Layers,
@@ -17,9 +19,13 @@ import {
   List,
   Lock,
   Minimize2,
+  Pencil,
+  Plus,
+  Printer,
   Scissors,
   Search,
   Share2,
+  SlidersHorizontal,
   Trash2,
   Unlock,
 } from 'lucide-react';
@@ -29,6 +35,7 @@ import {
   GoogleUserProfile,
   Language,
   SavedDocumentRecord,
+  ScanBatchFolder,
   ScannedPage,
 } from '../types';
 import { formatBytes } from '../utils/exportUtils';
@@ -36,6 +43,8 @@ import { formatBytes } from '../utils/exportUtils';
 interface FilesViewProps {
   lang: Language;
   pages: ScannedPage[];
+  scanBatches: ScanBatchFolder[];
+  activeBatchId: string | null;
   savedDocs: SavedDocumentRecord[];
   folders: DocumentFolder[];
   googleUser: GoogleUserProfile | null;
@@ -45,6 +54,17 @@ interface FilesViewProps {
   onImportPhotos: (files: FileList) => Promise<void>;
   onCreateFolder: (name: string) => void;
   onMoveDocToFolder: (docId: string, folderId: string | null) => void;
+  onRenameDoc: (docId: string, newName: string) => Promise<void>;
+  onOpenScanBatch: (
+    batchId: string,
+    nextView?: 'batch-review' | 'edit' | 'capture' | 'export'
+  ) => void;
+  onAppendPhotosToBatch: (batchId: string, files: FileList) => Promise<void>;
+  onRenameScanBatch: (batchId: string, newName: string) => Promise<void>;
+  onDeleteScanBatch: (batchId: string) => Promise<void>;
+  onPrintScanBatch: (batchId: string) => void;
+  onPrintSavedDoc: (doc: SavedDocumentRecord) => Promise<void>;
+  onStartRetakePage: (pageId: string, batchId?: string) => void;
   onEditPage: (pageId: string) => void;
   onUploadSingleDoc: (docId: string) => Promise<void>;
   onRecompressDoc: (docId: string, level: CompressionLevel) => Promise<void>;
@@ -61,6 +81,8 @@ type FileFilterTab = 'all' | 'pdf' | 'docx' | 'csv' | 'id-card';
 export const FilesView: React.FC<FilesViewProps> = ({
   lang,
   pages,
+  scanBatches,
+  activeBatchId,
   savedDocs,
   folders,
   googleUser,
@@ -70,6 +92,14 @@ export const FilesView: React.FC<FilesViewProps> = ({
   onImportPhotos,
   onCreateFolder,
   onMoveDocToFolder,
+  onRenameDoc,
+  onOpenScanBatch,
+  onAppendPhotosToBatch,
+  onRenameScanBatch,
+  onDeleteScanBatch,
+  onPrintScanBatch,
+  onPrintSavedDoc,
+  onStartRetakePage,
   onEditPage,
   onUploadSingleDoc,
   onRecompressDoc,
@@ -84,14 +114,21 @@ export const FilesView: React.FC<FilesViewProps> = ({
   const [search, setSearch] = useState(initialSearch);
   const [filter, setFilter] = useState<FileFilterTab>('all');
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
+  const [viewMode, setViewMode] = useState<'list' | 'grid'>('grid');
   const [sortNewest, setSortNewest] = useState(true);
   const [showNewFolderBox, setShowNewFolderBox] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDeleteBatchId, setConfirmDeleteBatchId] = useState<string | null>(null);
+  const [renamingDocId, setRenamingDocId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renamingBatchId, setRenamingBatchId] = useState<string | null>(null);
+  const [renameBatchDraft, setRenameBatchDraft] = useState('');
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const appendBatchInputRef = useRef<HTMLInputElement | null>(null);
+  const appendTargetBatchIdRef = useRef<string | null>(null);
 
   const handleCreateFolderSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -114,6 +151,16 @@ export const FilesView: React.FC<FilesViewProps> = ({
       return true;
     })
     .sort((a, b) => (sortNewest ? b.createdAt - a.createdAt : a.createdAt - b.createdAt));
+
+  const filteredBatches = scanBatches
+    .filter((b) => {
+      if (b.pages.length === 0) return false;
+      if (search.trim() && !b.name.toLowerCase().includes(search.trim().toLowerCase())) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => (sortNewest ? b.updatedAt - a.updatedAt : a.updatedAt - b.updatedAt));
 
   const filterButtons: { id: FileFilterTab; label: string }[] = [
     { id: 'all', label: isRtl ? 'الكل' : 'All' },
@@ -151,16 +198,32 @@ export const FilesView: React.FC<FilesViewProps> = ({
           }
         }}
       />
+      <input
+        ref={appendBatchInputRef}
+        type="file"
+        accept="image/*,application/pdf,.pdf"
+        multiple
+        className="hidden"
+        onChange={async (e) => {
+          const targetId = appendTargetBatchIdRef.current;
+          if (e.target.files?.length && targetId) {
+            await onAppendPhotosToBatch(targetId, e.target.files);
+          }
+          appendTargetBatchIdRef.current = null;
+          e.target.value = '';
+        }}
+      />
 
       {/* Search + Cloud Sync Header (Matches Screenshot 3) */}
       <div className="flex items-center gap-2.5">
         <div className="flex-1 relative">
           <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
           <input
+            id="files-search-input"
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder={isRtl ? 'البحث في الملفات...' : 'Search files...'}
+            placeholder={isRtl ? 'البحث في الملفات... (Ctrl+K)' : 'Search files... (Ctrl+K)'}
             className="w-full min-h-[44px] ps-10 pe-4 rounded-2xl bg-white border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-teal-600"
           />
         </div>
@@ -234,6 +297,231 @@ export const FilesView: React.FC<FilesViewProps> = ({
             {isRtl ? 'إنشاء' : 'Create'}
           </button>
         </form>
+      )}
+
+      {/* Auto-Saved Scan Batch Folders Section */}
+      {filteredBatches.length > 0 && selectedFolderId === null && filter === 'all' && (
+        <section className="bg-white border border-slate-200 rounded-3xl p-4 space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FolderOpen className="w-5 h-5 text-teal-700 shrink-0" />
+              <h2 className="text-base font-bold text-slate-900">
+                {isRtl ? 'مجلدات الصور الملتقطة والمستوردة' : 'Auto-Saved Scan Folders'}
+              </h2>
+              <span className="text-xs font-mono-num text-teal-700 font-bold">
+                ({filteredBatches.length})
+              </span>
+            </div>
+            <span className="text-[11px] text-slate-500 hidden sm:inline">
+              {isRtl
+                ? 'يمكنك التعديل أو إضافة صور أو إعادة التقاط أي صورة أو الطباعة مباشرة'
+                : 'Open to edit, append photos, retake any page, or print anytime'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {filteredBatches.map((batch) => {
+              const isActive = batch.id === activeBatchId;
+              const isDeleting = confirmDeleteBatchId === batch.id;
+              return (
+                <div
+                  key={batch.id}
+                  className={`p-3.5 rounded-2xl border flex flex-col justify-between gap-3 transition-colors ${
+                    isActive
+                      ? 'border-teal-600 bg-teal-50/30'
+                      : 'border-slate-200 bg-slate-50/40 hover:border-slate-300'
+                  }`}
+                >
+                  {/* Folder Top Header + Rename */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      {renamingBatchId === batch.id ? (
+                        <form
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            const trimmed = renameBatchDraft.trim();
+                            if (trimmed && trimmed !== batch.name) {
+                              await onRenameScanBatch(batch.id, trimmed);
+                            }
+                            setRenamingBatchId(null);
+                          }}
+                          className="flex items-center gap-1"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={renameBatchDraft}
+                            onChange={(e) => setRenameBatchDraft(e.target.value)}
+                            onBlur={async () => {
+                              const trimmed = renameBatchDraft.trim();
+                              if (trimmed && trimmed !== batch.name) {
+                                await onRenameScanBatch(batch.id, trimmed);
+                              }
+                              setRenamingBatchId(null);
+                            }}
+                            className="w-full min-h-[32px] px-2 rounded-lg border border-teal-600 text-xs font-bold text-slate-900 focus:outline-none bg-white"
+                          />
+                        </form>
+                      ) : (
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p className="text-sm font-bold text-slate-900 truncate">{batch.name}</p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenameBatchDraft(batch.name);
+                              setRenamingBatchId(batch.id);
+                            }}
+                            aria-label={isRtl ? 'إعادة تسمية المجلد' : 'Rename folder'}
+                            className="text-slate-400 hover:text-teal-700 shrink-0 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                      <p className="text-[11px] text-slate-500 mt-0.5 font-mono-num">
+                        {batch.pages.length}{' '}
+                        {isRtl ? (batch.pages.length === 1 ? 'صفحة' : 'صفحات') : 'pages'} ·{' '}
+                        {new Date(batch.updatedAt).toLocaleDateString(isRtl ? 'ar-EG' : 'en-US')}
+                        {isActive && (
+                          <span className="text-teal-700 font-bold">
+                            {' '}
+                            · {isRtl ? 'مفتوح الآن' : 'Active'}
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Mini Page Strip (Click thumbnail to edit, Camera icon to retake specific page!) */}
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                    {batch.pages.slice(0, 8).map((pg, idx) => (
+                      <div key={pg.id} className="relative shrink-0 group">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onOpenScanBatch(batch.id, 'edit');
+                            onEditPage(pg.id);
+                          }}
+                          title={`${pg.title} (${idx + 1})`}
+                          className="block rounded-xl overflow-hidden border border-slate-200 bg-white cursor-pointer"
+                        >
+                          <img
+                            src={pg.processedDataUrl}
+                            alt={pg.title}
+                            className="w-12 h-16 object-cover"
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onStartRetakePage(pg.id, batch.id)}
+                          title={isRtl ? `إعادة التقاط: ${pg.title}` : `Retake ${pg.title}`}
+                          className="absolute -bottom-1 -end-1 w-6 h-6 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-sm flex items-center justify-center cursor-pointer"
+                        >
+                          <Camera className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                    {batch.pages.length > 8 && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenScanBatch(batch.id, 'batch-review')}
+                        className="w-12 h-16 rounded-xl border border-dashed border-slate-300 bg-white text-xs font-mono-num font-bold text-slate-600 flex items-center justify-center shrink-0 cursor-pointer"
+                      >
+                        +{batch.pages.length - 8}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Batch Folder Actions */}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-200/70">
+                    <button
+                      type="button"
+                      onClick={() => onOpenScanBatch(batch.id, 'edit')}
+                      className="min-h-[36px] px-2.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                      <span>{isRtl ? 'تعديل' : 'Edit'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenScanBatch(batch.id, 'capture')}
+                      title={isRtl ? 'التقاط صور إضافية لهذا المجلد' : 'Capture more to folder'}
+                      className="min-h-[36px] px-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-teal-700" />
+                      <span>{isRtl ? 'كاميرا' : 'Camera'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        appendTargetBatchIdRef.current = batch.id;
+                        appendBatchInputRef.current?.click();
+                      }}
+                      title={isRtl ? 'إضافة صور من الجهاز لهذا المجلد' : 'Add gallery photos'}
+                      className="min-h-[36px] px-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-teal-700" />
+                      <span>{isRtl ? 'إضافة صور' : 'Add'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onPrintScanBatch(batch.id)}
+                      title={isRtl ? 'طباعة المجلد' : 'Print Folder'}
+                      className="min-h-[36px] min-w-[36px] px-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-teal-700" />
+                      <span>{isRtl ? 'طباعة' : 'Print'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenScanBatch(batch.id, 'export')}
+                      title={isRtl ? 'تصدير PDF' : 'Export PDF'}
+                      className="min-h-[36px] px-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <FileDown className="w-3.5 h-3.5 text-rose-600" />
+                      <span>PDF</span>
+                    </button>
+
+                    {isDeleting ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setConfirmDeleteBatchId(null);
+                            await onDeleteScanBatch(batch.id);
+                          }}
+                          className="min-h-[34px] px-2 rounded-lg bg-rose-600 text-white text-[11px] font-semibold cursor-pointer"
+                        >
+                          {isRtl ? 'حذف' : 'Delete'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteBatchId(null)}
+                          className="min-h-[34px] px-2 rounded-lg bg-slate-200 text-slate-800 text-[11px] cursor-pointer"
+                        >
+                          {isRtl ? 'إلغاء' : 'Cancel'}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteBatchId(batch.id)}
+                        aria-label={isRtl ? 'حذف المجلد' : 'Delete folder'}
+                        className="min-h-[36px] min-w-[36px] rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 flex items-center justify-center cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       {/* Main Files List Container */}
@@ -317,41 +605,56 @@ export const FilesView: React.FC<FilesViewProps> = ({
           ))}
         </div>
 
-        {/* Folders Strip */}
+        {/* Folder Grid / Strip */}
         {folders.length > 0 && (
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          <div
+            className={
+              viewMode === 'grid' && selectedFolderId === null
+                ? 'grid grid-cols-2 sm:grid-cols-4 gap-2'
+                : 'flex items-center gap-2 overflow-x-auto pb-1'
+            }
+          >
             <button
               type="button"
               onClick={() => setSelectedFolderId(null)}
-              className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-1.5 shrink-0 ${
+              className={`min-h-[42px] px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-1.5 shrink-0 cursor-pointer ${
                 selectedFolderId === null
                   ? 'border-teal-700 bg-teal-50 text-teal-900'
-                  : 'border-slate-200 text-slate-700'
+                  : 'border-slate-200 text-slate-700 hover:bg-slate-50'
               }`}
             >
-              <Folder className="w-3.5 h-3.5" />
-              <span>{isRtl ? 'كل المجلدات' : 'All Folders'}</span>
+              <span className="flex items-center gap-1.5">
+                <Folder className="w-4 h-4" />
+                <span>{isRtl ? 'كل المجلدات' : 'All Folders'}</span>
+              </span>
+              <span className="font-mono-num text-[11px] text-slate-500">{savedDocs.length}</span>
             </button>
-            {folders.map((folder) => (
-              <button
-                key={folder.id}
-                type="button"
-                onClick={() => setSelectedFolderId(folder.id)}
-                className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-1.5 shrink-0 ${
-                  selectedFolderId === folder.id
-                    ? 'border-teal-700 bg-teal-50 text-teal-900'
-                    : 'border-slate-200 text-slate-700'
-                }`}
-              >
-                <Folder className="w-3.5 h-3.5 text-sky-600" />
-                <span>{folder.name}</span>
-              </button>
-            ))}
+            {folders.map((folder) => {
+              const count = savedDocs.filter((d) => d.folderId === folder.id).length;
+              return (
+                <button
+                  key={folder.id}
+                  type="button"
+                  onClick={() => setSelectedFolderId(folder.id)}
+                  className={`min-h-[42px] px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-1.5 shrink-0 cursor-pointer ${
+                    selectedFolderId === folder.id
+                      ? 'border-teal-700 bg-teal-50 text-teal-900'
+                      : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <Folder className="w-4 h-4 text-sky-600 shrink-0" />
+                    <span className="truncate">{folder.name}</span>
+                  </span>
+                  <span className="font-mono-num text-[11px] text-slate-500">{count}</span>
+                </button>
+              );
+            })}
           </div>
         )}
 
-        {/* Active Unexported Scan Session Row */}
-        {!selectedFolderId && filter === 'all' && pages.length > 0 && (
+        {/* Active Unlinked Scan Session Fallback Row (only if not represented in scanBatches) */}
+        {!selectedFolderId && filter === 'all' && pages.length > 0 && !activeBatchId && (
           <div className="p-3 rounded-2xl border border-teal-200 bg-teal-50/40 flex items-center justify-between gap-3">
             <div
               onClick={() => onEditPage(pages[0].id)}
@@ -438,8 +741,50 @@ export const FilesView: React.FC<FilesViewProps> = ({
                       </div>
                     )}
 
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold text-slate-900 truncate">{doc.name}</p>
+                    <div className="min-w-0 flex-1">
+                      {renamingDocId === doc.id ? (
+                        <form
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            const trimmed = renameDraft.trim();
+                            if (trimmed && trimmed !== doc.name) {
+                              await onRenameDoc(doc.id, trimmed);
+                            }
+                            setRenamingDocId(null);
+                          }}
+                          className="flex items-center gap-1"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={renameDraft}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onBlur={async () => {
+                              const trimmed = renameDraft.trim();
+                              if (trimmed && trimmed !== doc.name) {
+                                await onRenameDoc(doc.id, trimmed);
+                              }
+                              setRenamingDocId(null);
+                            }}
+                            className="w-full min-h-[32px] px-2 rounded-lg border border-teal-600 text-xs font-bold text-slate-900 focus:outline-none"
+                          />
+                        </form>
+                      ) : (
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p className="text-sm font-bold text-slate-900 truncate">{doc.name}</p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenameDraft(doc.name);
+                              setRenamingDocId(doc.id);
+                            }}
+                            aria-label={isRtl ? 'إعادة تسمية الملف' : 'Rename file'}
+                            className="text-slate-400 hover:text-teal-700 shrink-0 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
                       <p className="text-xs text-slate-500 mt-0.5 font-mono-num">
                         {new Date(doc.createdAt).toLocaleDateString(isRtl ? 'ar-EG' : 'en-US')} ·{' '}
                         {formatBytes(doc.sizeBytes)}
@@ -532,6 +877,17 @@ export const FilesView: React.FC<FilesViewProps> = ({
                     >
                       {doc.isLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
                     </button>
+
+                    {doc.format === 'pdf' && (
+                      <button
+                        type="button"
+                        onClick={() => onPrintSavedDoc(doc)}
+                        title={isRtl ? 'طباعة PDF' : 'Print PDF'}
+                        className="min-h-[38px] min-w-[38px] px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5 text-teal-700" />
+                      </button>
+                    )}
 
                     <button
                       type="button"

@@ -45,6 +45,19 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, onClose }) => {
               <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">{s.desc}</p>
             </div>
           ))}
+          <div className="p-3.5 rounded-2xl bg-teal-50/70 border border-teal-200">
+            <h3 className="text-xs sm:text-sm font-bold text-teal-900 mb-1.5">
+              اختصارات لوحة المفاتيح للكمبيوتر / Desktop Shortcuts
+            </h3>
+            <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono-num text-slate-700">
+              <span><strong>Ctrl + K</strong> : البحث في الملفات</span>
+              <span><strong>Ctrl + S</strong> : تصدير PDF سريع</span>
+              <span><strong>R</strong> : تدوير الصفحة 90°</span>
+              <span><strong>1 – 4</strong> : تبديل الفلاتر</span>
+              <span><strong>← / →</strong> : التنقل بين الصفحات</span>
+              <span><strong>Esc</strong> : إغلاق النوافذ</span>
+            </div>
+          </div>
         </div>
 
         <button

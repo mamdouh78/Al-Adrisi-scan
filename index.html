@@ -23,16 +23,84 @@
       rel="stylesheet"
     />
     <script>
-      if (typeof window !== 'undefined' && typeof window.Iterator === 'undefined') {
-        window.Iterator = {
-          from(iterable) {
+      (function () {
+        var g = typeof globalThis !== 'undefined' ? globalThis : window;
+        var iterProto = null;
+        try {
+          iterProto = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
+        } catch (e) {
+          iterProto = Object.prototype;
+        }
+        if (typeof g.Iterator === 'undefined') {
+          var IteratorPolyfill = function Iterator() {};
+          IteratorPolyfill.prototype = iterProto || Object.prototype;
+          IteratorPolyfill.from = function (iterable) {
             if (iterable && typeof iterable[Symbol.iterator] === 'function') {
               return iterable[Symbol.iterator]();
             }
             return iterable;
-          }
-        };
-      }
+          };
+          g.Iterator = IteratorPolyfill;
+        } else if (!g.Iterator.prototype) {
+          try {
+            g.Iterator.prototype = iterProto || Object.prototype;
+          } catch (e) {}
+        }
+        if (g.Iterator && g.Iterator.prototype && typeof g.Iterator.prototype.join !== 'function') {
+          g.Iterator.prototype.join = function (separator) {
+            return Array.from(this).join(separator);
+          };
+        }
+        if (typeof Promise.withResolvers !== 'function') {
+          Promise.withResolvers = function () {
+            var resolve, reject;
+            var promise = new Promise(function (res, rej) {
+              resolve = res;
+              reject = rej;
+            });
+            return { promise: promise, resolve: resolve, reject: reject };
+          };
+        }
+        if (typeof URL !== 'undefined' && typeof URL.parse !== 'function') {
+          URL.parse = function (url, base) {
+            try {
+              return base !== undefined ? new URL(url, base) : new URL(url);
+            } catch (e) {
+              return null;
+            }
+          };
+        }
+        if (typeof Object.groupBy !== 'function') {
+          Object.groupBy = function (items, callbackFn) {
+            var obj = Object.create(null);
+            var i = 0;
+            for (var _i = 0, _a = Array.from(items); _i < _a.length; _i++) {
+              var item = _a[_i];
+              var key = callbackFn(item, i++);
+              if (!obj[key]) obj[key] = [];
+              obj[key].push(item);
+            }
+            return obj;
+          };
+        }
+        if (typeof Map.groupBy !== 'function') {
+          Map.groupBy = function (items, callbackFn) {
+            var map = new Map();
+            var i = 0;
+            for (var _i = 0, _a = Array.from(items); _i < _a.length; _i++) {
+              var item = _a[_i];
+              var key = callbackFn(item, i++);
+              var list = map.get(key);
+              if (!list) {
+                list = [];
+                map.set(key, list);
+              }
+              list.push(item);
+            }
+            return map;
+          };
+        }
+      })();
     </script>
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased selection:bg-teal-600 selection:text-white">

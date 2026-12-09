@@ -63,6 +63,7 @@ export interface TranslationSchema {
     dragCornersHint: string;
     filterOriginal: string;
     filterEnhanced: string;
+    filterGrayscale: string;
     filterBW: string;
     shadowRemoval: string;
     glareReduction: string;
@@ -287,9 +288,10 @@ export const translations: Record<Language, TranslationSchema> = {
       resetCorners: 'إعادة ضبط الزوايا',
       applyCrop: 'تطبيق القص والاستواء',
       dragCornersHint: 'اسحب النقاط الأربع لتطابق زوايا الورقة أو البطاقة',
-      filterOriginal: 'الأصلي',
+      filterOriginal: 'الأصلي + إزالة الظل',
       filterEnhanced: 'ألوان محسّنة',
-      filterBW: 'أبيض وأسود عالي التباين',
+      filterGrayscale: 'رمادي للأرشيف',
+      filterBW: 'أبيض وأسود للطباعة',
       shadowRemoval: 'إزالة الظلال وتبييض الورق',
       glareReduction: 'تقليل اللمعان والانعكاس',
       brightness: 'السطوع',
@@ -511,9 +513,10 @@ export const translations: Record<Language, TranslationSchema> = {
       resetCorners: 'Reset Corners',
       applyCrop: 'Apply Dewarp & Crop',
       dragCornersHint: 'Drag the 4 handles to match the corners of the paper or card',
-      filterOriginal: 'Original',
+      filterOriginal: 'Original Clean',
       filterEnhanced: 'Enhanced Color',
-      filterBW: 'High-Contrast B&W',
+      filterGrayscale: 'Grayscale Archive',
+      filterBW: 'B&W Crisp Print',
       shadowRemoval: 'Shadow Removal & Whitening',
       glareReduction: 'Glare & Flash Reduction',
       brightness: 'Brightness',

@@ -28,7 +28,7 @@ export type CaptureMode =
   | 'to-excel'
   | 'qr';
 
-export type FilterPreset = 'original' | 'enhanced_color' | 'bw_contrast';
+export type FilterPreset = 'original' | 'enhanced_color' | 'grayscale' | 'bw_contrast';
 
 export type CardRole = 'none' | 'front' | 'back';
 
@@ -121,6 +121,16 @@ export interface DocumentFolder {
   id: string;
   name: string;
   createdAt: number;
+}
+
+export interface ScanBatchFolder {
+  id: string;
+  name: string;
+  pages: ScannedPage[];
+  activePageId: string | null;
+  cardConfig: CardA4Config;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface SavedDocumentRecord {

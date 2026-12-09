@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
+  Camera,
   ChevronLeft,
   ChevronRight,
   Cloud,
@@ -11,9 +12,12 @@ import {
   FilePlus2,
   FileText,
   FolderInput,
+  FolderOpen,
   ImagePlus,
   LayoutGrid,
   Lock,
+  Plus,
+  Printer,
   ScanLine,
   ScanText,
   Search,
@@ -30,6 +34,7 @@ import {
   GoogleUserProfile,
   Language,
   SavedDocumentRecord,
+  ScanBatchFolder,
   ScannedPage,
 } from '../types';
 import { formatBytes, shareBlobOrDownload } from '../utils/exportUtils';
@@ -37,12 +42,23 @@ import { formatBytes, shareBlobOrDownload } from '../utils/exportUtils';
 interface HomeViewProps {
   lang: Language;
   pages: ScannedPage[];
+  scanBatches: ScanBatchFolder[];
+  activeBatchId: string | null;
   savedDocs: SavedDocumentRecord[];
   googleUser: GoogleUserProfile | null;
   effectiveOnline: boolean;
   rafiqQuranUrl: string;
   onSearchFiles: (q: string) => void;
   onOpenCapture: () => void;
+  onContinueCurrentCapture: () => void;
+  onOpenScanBatch: (
+    batchId: string,
+    nextView?: 'batch-review' | 'edit' | 'capture' | 'export'
+  ) => void;
+  onAppendPhotosToBatch: (batchId: string, files: FileList) => Promise<void>;
+  onPrintPages: () => void;
+  onPrintScanBatch: (batchId: string) => void;
+  onPrintSavedDoc: (doc: SavedDocumentRecord) => Promise<void>;
   onOpenIdCard: () => void;
   onOpenOcr: () => void;
   onOpenExport: () => void;
@@ -57,12 +73,20 @@ interface HomeViewProps {
 export const HomeView: React.FC<HomeViewProps> = ({
   lang,
   pages,
+  scanBatches,
+  activeBatchId,
   savedDocs,
   googleUser,
   effectiveOnline,
   rafiqQuranUrl,
   onSearchFiles,
   onOpenCapture,
+  onContinueCurrentCapture,
+  onOpenScanBatch,
+  onAppendPhotosToBatch,
+  onPrintPages,
+  onPrintScanBatch,
+  onPrintSavedDoc,
   onOpenIdCard,
   onOpenOcr,
   onOpenExport,
@@ -77,6 +101,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const appendBatchInputRef = useRef<HTMLInputElement | null>(null);
+  const appendBatchIdRef = useRef<string | null>(null);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -156,11 +182,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
       ? true
       : p.title.toLowerCase().includes(searchQuery.trim().toLowerCase())
   );
+  const filteredBatches = scanBatches.filter((b) => {
+    if (b.pages.length === 0 || b.id === activeBatchId) return false;
+    if (searchQuery.trim() && !b.name.toLowerCase().includes(searchQuery.trim().toLowerCase())) {
+      return false;
+    }
+    return true;
+  });
   const filteredDocs = savedDocs.filter((d) =>
     !searchQuery.trim()
       ? true
       : d.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
   );
+  const activeBatchName = scanBatches.find((b) => b.id === activeBatchId)?.name ?? null;
 
   const handleShareDoc = async (doc: SavedDocumentRecord) => {
     if (doc.isLocked) {
@@ -196,6 +230,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
             await onImportPhotos(e.target.files);
             e.target.value = '';
           }
+        }}
+      />
+      <input
+        ref={appendBatchInputRef}
+        type="file"
+        accept="image/*,application/pdf,.pdf"
+        multiple
+        className="hidden"
+        onChange={async (e) => {
+          const targetId = appendBatchIdRef.current;
+          if (e.target.files?.length && targetId) {
+            await onAppendPhotosToBatch(targetId, e.target.files);
+          }
+          appendBatchIdRef.current = null;
+          e.target.value = '';
         }}
       />
 
@@ -278,7 +327,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
 
         {/* Empty State */}
-        {filteredPages.length === 0 && filteredDocs.length === 0 ? (
+        {filteredPages.length === 0 && filteredBatches.length === 0 && filteredDocs.length === 0 ? (
           <div className="py-10 px-4 text-center border border-dashed border-slate-200 rounded-2xl bg-slate-50/60 space-y-3">
             <FilePlus2 className="w-9 h-9 text-teal-700 mx-auto" />
             <div>
@@ -312,9 +361,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         ) : (
           <div className="space-y-3">
-            {/* Active Workspace Batch Card (with 3-button quick row matching Screenshot 4!) */}
+            {/* Active Workspace Batch Card */}
             {filteredPages.length > 0 && (
-              <div className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-3">
+              <div className="p-3.5 rounded-2xl border border-teal-200 bg-teal-50/35 space-y-3">
                 <div
                   onClick={() => onEditPage(filteredPages[0].id)}
                   className="flex items-center gap-3.5 cursor-pointer"
@@ -325,13 +374,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     className="w-16 h-20 object-cover rounded-xl border border-slate-200 bg-white shrink-0"
                   />
                   <div className="flex-1 min-w-0">
-                    <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">
-                      {filteredPages.length === 1
-                        ? filteredPages[0].title
-                        : isRtl
-                          ? `مسح ضوئي نشط (${filteredPages.length} صفحات)`
-                          : `Active Scan (${filteredPages.length} pages)`}
-                    </h3>
+                    <div className="flex items-center gap-1.5">
+                      <FolderOpen className="w-4 h-4 text-teal-700 shrink-0" />
+                      <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                        {activeBatchName ||
+                          (filteredPages.length === 1
+                            ? filteredPages[0].title
+                            : isRtl
+                              ? `مجموعة مسح نشطة (${filteredPages.length} صفحات)`
+                              : `Active Scan (${filteredPages.length} pages)`)}
+                      </h3>
+                    </div>
                     <p className="text-xs text-slate-500 mt-1 font-mono-num">
                       {new Date(filteredPages[0].createdAt).toLocaleDateString(
                         isRtl ? 'ar-EG' : 'en-US'
@@ -342,20 +395,35 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   </div>
                 </div>
 
-                {/* 3 Quick Action Buttons matching Screenshot 4 ("عرض | إلى Word | مشاركة") */}
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   <button
                     type="button"
                     onClick={() => onEditPage(filteredPages[0].id)}
-                    className="min-h-[40px] px-2 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-800 flex items-center justify-center gap-1.5 transition-colors"
+                    className="min-h-[40px] px-2 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-800 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <Eye className="w-3.5 h-3.5 text-teal-700" />
                     <span>{isRtl ? 'عرض وتعديل' : 'View'}</span>
                   </button>
                   <button
                     type="button"
+                    onClick={onContinueCurrentCapture}
+                    className="min-h-[40px] px-2 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-800 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-teal-700" />
+                    <span>{isRtl ? 'إضافة صور' : 'Add Photos'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onPrintPages}
+                    className="min-h-[40px] px-2 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-800 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5 text-teal-700" />
+                    <span>{isRtl ? 'طباعة' : 'Print'}</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={onOpenOcr}
-                    className="min-h-[40px] px-2 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-800 flex items-center justify-center gap-1.5 transition-colors"
+                    className="min-h-[40px] px-2 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-800 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <FileText className="w-3.5 h-3.5 text-sky-700" />
                     <span>{isRtl ? 'إلى Word' : 'To Word'}</span>
@@ -363,14 +431,81 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <button
                     type="button"
                     onClick={onOpenExport}
-                    className="min-h-[40px] px-2 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-800 flex items-center justify-center gap-1.5 transition-colors"
+                    className="col-span-2 sm:col-span-1 min-h-[40px] px-2 py-2 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
-                    <Share2 className="w-3.5 h-3.5 text-teal-700" />
+                    <Share2 className="w-3.5 h-3.5" />
                     <span>{isRtl ? 'تصدير PDF' : 'Export'}</span>
                   </button>
                 </div>
               </div>
             )}
+
+            {/* Previous Auto-Saved Scan Batch Folders */}
+            {filteredBatches.slice(0, 4).map((batch) => (
+              <div
+                key={batch.id}
+                className="flex flex-wrap items-center justify-between gap-3 py-2.5 px-3 rounded-2xl border border-slate-200 bg-white"
+              >
+                <div
+                  onClick={() => onOpenScanBatch(batch.id, 'edit')}
+                  className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer"
+                >
+                  <img
+                    src={batch.pages[0].processedDataUrl}
+                    alt={batch.name}
+                    className="w-12 h-14 object-cover rounded-lg border border-slate-200 shrink-0 bg-white"
+                  />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <FolderOpen className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                      <p className="text-sm font-bold text-slate-900 truncate">{batch.name}</p>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5 font-mono-num">
+                      {batch.pages.length}{' '}
+                      {isRtl ? (batch.pages.length === 1 ? 'صفحة' : 'صفحات') : 'pages'} ·{' '}
+                      {new Date(batch.updatedAt).toLocaleDateString(isRtl ? 'ar-EG' : 'en-US')}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onOpenScanBatch(batch.id, 'edit')}
+                    className="min-h-[36px] px-2.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-semibold cursor-pointer"
+                  >
+                    {isRtl ? 'تعديل' : 'Edit'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenScanBatch(batch.id, 'capture')}
+                    aria-label={isRtl ? 'التقاط للمجلد' : 'Capture to folder'}
+                    className="min-h-[36px] min-w-[36px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
+                  >
+                    <Camera className="w-3.5 h-3.5 text-teal-700" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      appendBatchIdRef.current = batch.id;
+                      appendBatchInputRef.current?.click();
+                    }}
+                    aria-label={isRtl ? 'إضافة صور' : 'Add photos'}
+                    className="min-h-[36px] min-w-[36px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-teal-700" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onPrintScanBatch(batch.id)}
+                    aria-label={isRtl ? 'طباعة' : 'Print'}
+                    className="min-h-[36px] min-w-[36px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5 text-teal-700" />
+                  </button>
+                </div>
+              </div>
+            ))}
 
             {/* Saved Files List Rows */}
             {filteredDocs.slice(0, 6).map((doc) => (
@@ -418,11 +553,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {doc.format === 'pdf' && (
+                    <button
+                      type="button"
+                      onClick={() => onPrintSavedDoc(doc)}
+                      aria-label={isRtl ? 'طباعة' : 'Print'}
+                      className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition-colors cursor-pointer"
+                    >
+                      <Printer className="w-4 h-4 text-teal-700" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => handleShareDoc(doc)}
                     aria-label={isRtl ? 'مشاركة' : 'Share'}
-                    className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition-colors"
+                    className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition-colors cursor-pointer"
                   >
                     <Share2 className="w-4 h-4" />
                   </button>

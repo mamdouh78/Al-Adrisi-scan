@@ -20,10 +20,12 @@ import {
   CompressionLevel,
   DocumentFolder,
   EnhancementSettings,
+  FilterPreset,
   GoogleUserProfile,
   Language,
   MainTab,
   SavedDocumentRecord,
+  ScanBatchFolder,
   ScannedPage,
   SyncSettings,
   WorkspaceView,
@@ -50,9 +52,12 @@ import {
 import {
   clearActiveDraft,
   getAllSavedDocuments,
+  getAllScanBatches,
   loadActiveDraft,
   putSavedDocument,
+  putScanBatch,
   removeSavedDocument,
+  removeScanBatch,
   saveActiveDraft,
 } from './utils/offlineStorage';
 import { isPdfFile, renderPdfToImages } from './utils/pdfImport';
@@ -99,21 +104,26 @@ export default function App() {
   const [pages, setPages] = useState<ScannedPage[]>([]);
   const [activePageId, setActivePageId] = useState<string | null>(null);
   const [exportSource, setExportSource] = useState<'pages' | 'card-a4'>('pages');
-  const [printSource, setPrintSource] = useState<'pages' | 'card-a4'>('pages');
+  const [printSource, setPrintSource] = useState<'pages' | 'card-a4' | 'custom'>('pages');
+  const [printOverrideImages, setPrintOverrideImages] = useState<{ title: string; url: string }[] | null>(null);
   const [showGuide, setShowGuide] = useState(false);
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [filesSearchSeed, setFilesSearchSeed] = useState('');
   const [importProgress, setImportProgress] = useState<{ done: number; total: number } | null>(null);
   const [bannerToast, setBannerToast] = useState<string | null>(null);
 
-  // Tool intents passed down to Editor / OCR / Batch Review
+  // Tool intents passed down to Editor / OCR / Batch Review / Retake
   const [editorSubTabIntent, setEditorSubTabIntent] = useState<EditorSubTab | null>(null);
   const [editorRetouchIntent, setEditorRetouchIntent] = useState<'erase' | 'blur' | null>(null);
   const [ocrOutputMode, setOcrOutputMode] = useState<'word' | 'excel'>('word');
   const [batchPreferCardNext, setBatchPreferCardNext] = useState<boolean>(false);
+  const [retakeTargetPageId, setRetakeTargetPageId] = useState<string | null>(null);
+  const [retakeReturnView, setRetakeReturnView] = useState<'batch-review' | 'edit'>('batch-review');
 
-  // Offline Archive, Folders & Google Drive Sync State
+  // Offline Archive, Persistent Scan Batch Folders & Google Drive Sync State
   const [savedDocs, setSavedDocs] = useState<SavedDocumentRecord[]>([]);
+  const [scanBatches, setScanBatches] = useState<ScanBatchFolder[]>([]);
+  const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
   const [folders, setFolders] = useState<DocumentFolder[]>(() => loadFolders());
   const [rafiqQuranUrl, setRafiqQuranUrl] = useState<string>(() => loadRafiqQuranUrl());
   const [syncSettings, setSyncSettings] = useState<SyncSettings>(() => loadSyncSettings());
@@ -152,6 +162,18 @@ export default function App() {
   const pagesRef = useRef<ScannedPage[]>(pages);
   pagesRef.current = pages;
 
+  const scanBatchesRef = useRef<ScanBatchFolder[]>(scanBatches);
+  scanBatchesRef.current = scanBatches;
+
+  const activeBatchIdRef = useRef<string | null>(activeBatchId);
+  activeBatchIdRef.current = activeBatchId;
+
+  const retakeTargetPageIdRef = useRef<string | null>(retakeTargetPageId);
+  retakeTargetPageIdRef.current = retakeTargetPageId;
+
+  const cardConfigRef = useRef<CardA4Config>(cardConfig);
+  cardConfigRef.current = cardConfig;
+
   const savedDocsRef = useRef<SavedDocumentRecord[]>(savedDocs);
   savedDocsRef.current = savedDocs;
 
@@ -185,40 +207,125 @@ export default function App() {
     }, 3200);
   }, []);
 
+  const buildDefaultBatchName = useCallback(
+    (prefix?: string) => {
+      if (prefix && prefix.trim()) return prefix.trim();
+      const time = new Date().toLocaleTimeString(lang === 'ar' ? 'ar-EG' : 'en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const num = scanBatchesRef.current.length + 1;
+      return lang === 'ar' ? `مجموعة مسح ${num} (${time})` : `Scan Batch ${num} (${time})`;
+    },
+    [lang]
+  );
+
+  const flushCurrentBatchToStorage = useCallback(() => {
+    const currBatchId = activeBatchIdRef.current;
+    const currPages = pagesRef.current;
+    if (!currBatchId || currPages.length === 0) return;
+    const existing = scanBatchesRef.current.find((b) => b.id === currBatchId);
+    const now = Date.now();
+    const updated: ScanBatchFolder = existing
+      ? {
+          ...existing,
+          pages: currPages,
+          activePageId: activePageId ?? currPages[0]?.id ?? null,
+          cardConfig: cardConfigRef.current,
+          updatedAt: now,
+        }
+      : {
+          id: currBatchId,
+          name: buildDefaultBatchName(),
+          pages: currPages,
+          activePageId: activePageId ?? currPages[0]?.id ?? null,
+          cardConfig: cardConfigRef.current,
+          createdAt: now,
+          updatedAt: now,
+        };
+    setScanBatches((prev) => {
+      const next = [updated, ...prev.filter((b) => b.id !== currBatchId)];
+      scanBatchesRef.current = next;
+      return next;
+    });
+    void putScanBatch(updated);
+  }, [activePageId, buildDefaultBatchName]);
+
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
   }, [lang]);
 
-  // Load persisted offline documents + auto-saved active scan draft from IndexedDB on mount
+  // Load persisted offline documents, auto-saved scan folders & active draft from IndexedDB on mount
   useEffect(() => {
-    getAllSavedDocuments().then((docs) => {
-      setSavedDocs(docs);
-    });
-    loadActiveDraft().then((draft) => {
-      if (draft && Array.isArray(draft.pages) && draft.pages.length > 0) {
-        setPages(draft.pages);
-        setActivePageId(draft.activePageId ?? draft.pages[0].id);
-        if (draft.cardConfig) {
-          setCardConfig(draft.cardConfig);
+    Promise.all([getAllSavedDocuments(), getAllScanBatches(), loadActiveDraft()]).then(
+      ([docs, batches, draft]) => {
+        setSavedDocs(docs);
+        let initialBatches = batches;
+
+        if (draft && Array.isArray(draft.pages) && draft.pages.length > 0) {
+          setPages(draft.pages);
+          setActivePageId(draft.activePageId ?? draft.pages[0].id);
+          if (draft.cardConfig) {
+            setCardConfig(draft.cardConfig);
+          }
+
+          const matchingBatch = draft.activeBatchId
+            ? batches.find((b) => b.id === draft.activeBatchId)
+            : undefined;
+          if (matchingBatch) {
+            setActiveBatchId(matchingBatch.id);
+          } else {
+            const migratedId = `batch-${draft.updatedAt || Date.now()}`;
+            const migrated: ScanBatchFolder = {
+              id: migratedId,
+              name: draft.pages[0]?.title || 'Scan Batch',
+              pages: draft.pages,
+              activePageId: draft.activePageId ?? draft.pages[0].id,
+              cardConfig: draft.cardConfig ?? cardConfigRef.current,
+              createdAt: draft.updatedAt || Date.now(),
+              updatedAt: draft.updatedAt || Date.now(),
+            };
+            initialBatches = [migrated, ...batches];
+            setActiveBatchId(migratedId);
+            void putScanBatch(migrated);
+          }
         }
+        setScanBatches(initialBatches);
+        draftHydratedRef.current = true;
       }
-      draftHydratedRef.current = true;
-    });
+    );
   }, []);
 
-  // Debounced auto-save of active scan session so pages survive page reload / accidental close
+  // Debounced auto-save of active scan session AND active ScanBatchFolder
   useEffect(() => {
     if (!draftHydratedRef.current) return;
     const timer = setTimeout(() => {
       if (pages.length === 0) {
         clearActiveDraft();
       } else {
-        saveActiveDraft(pages, activePageId, cardConfig);
+        saveActiveDraft(pages, activePageId, cardConfig, activeBatchId);
       }
-    }, 550);
+
+      if (activeBatchId) {
+        const existing = scanBatchesRef.current.find((b) => b.id === activeBatchId);
+        if (existing) {
+          const updated: ScanBatchFolder = {
+            ...existing,
+            pages,
+            activePageId,
+            cardConfig,
+            updatedAt: Date.now(),
+          };
+          setScanBatches((prev) =>
+            prev.map((b) => (b.id === activeBatchId ? updated : b))
+          );
+          void putScanBatch(updated);
+        }
+      }
+    }, 450);
     return () => clearTimeout(timer);
-  }, [pages, activePageId, cardConfig]);
+  }, [pages, activePageId, cardConfig, activeBatchId]);
 
   // Network online/offline listeners
   useEffect(() => {
@@ -513,6 +620,18 @@ export default function App() {
     setSavedDocs((prev) => prev.map((d) => (d.id === docId ? updated : d)));
   }, []);
 
+  const handleRenameDoc = useCallback(
+    async (docId: string, newName: string) => {
+      const existing = savedDocsRef.current.find((d) => d.id === docId);
+      if (!existing) return;
+      const updated: SavedDocumentRecord = { ...existing, name: newName };
+      await putSavedDocument(updated);
+      setSavedDocs((prev) => prev.map((d) => (d.id === docId ? updated : d)));
+      showNotice(isRtl ? 'تم تغيير اسم الملف بنجاح' : 'File renamed successfully');
+    },
+    [isRtl, showNotice]
+  );
+
   const activePage = pages.find((p) => p.id === activePageId) ?? pages[0] ?? null;
 
   const scheduleReprocess = useCallback((page: ScannedPage) => {
@@ -558,6 +677,8 @@ export default function App() {
         title?: string;
         defaultEnhancements?: Partial<EnhancementSettings>;
         timestampWatermark?: boolean;
+        replacePageId?: string;
+        batchName?: string;
       }
     ) => {
       const img = await loadImage(dataUrl);
@@ -567,6 +688,63 @@ export default function App() {
         const detected = await detectDocumentCornersWithAI(img, dataUrl);
         corners = detected.corners;
         edgeSource = detected.source;
+      }
+
+      const replaceId = opts?.replacePageId ?? retakeTargetPageIdRef.current;
+      const existingToReplace = replaceId
+        ? pagesRef.current.find((p) => p.id === replaceId)
+        : undefined;
+
+      if (existingToReplace) {
+        const replacedPage: ScannedPage = {
+          ...existingToReplace,
+          originalDataUrl: dataUrl,
+          originalWidth: img.naturalWidth,
+          originalHeight: img.naturalHeight,
+          corners,
+          edgeSource,
+          cropApproved: Boolean(opts?.suggestedCorners),
+          rotation: 0,
+          strokes: [],
+          enhancements: opts?.defaultEnhancements
+            ? { ...existingToReplace.enhancements, ...opts.defaultEnhancements }
+            : existingToReplace.enhancements,
+          processedDataUrl: dataUrl,
+          processedWidth: img.naturalWidth,
+          processedHeight: img.naturalHeight,
+          createdAt: Date.now(),
+        };
+
+        const processed = await processPagePipeline(replacedPage);
+        replacedPage.processedDataUrl = processed.dataUrl;
+        replacedPage.processedWidth = processed.width;
+        replacedPage.processedHeight = processed.height;
+
+        const nextPages = pagesRef.current.map((p) =>
+          p.id === existingToReplace.id ? replacedPage : p
+        );
+        pagesRef.current = nextPages;
+        setPages(nextPages);
+        setActivePageId(replacedPage.id);
+        setRetakeTargetPageId(null);
+        retakeTargetPageIdRef.current = null;
+
+        if (activeBatchIdRef.current) {
+          const batch = scanBatchesRef.current.find((b) => b.id === activeBatchIdRef.current);
+          if (batch) {
+            const updatedBatch: ScanBatchFolder = {
+              ...batch,
+              pages: nextPages,
+              activePageId: replacedPage.id,
+              updatedAt: Date.now(),
+            };
+            setScanBatches((prev) =>
+              prev.map((b) => (b.id === updatedBatch.id ? updatedBatch : b))
+            );
+            void putScanBatch(updatedBatch);
+          }
+        }
+        return replacedPage;
       }
 
       const id = `page-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -624,22 +802,129 @@ export default function App() {
       newPage.processedWidth = processed.width;
       newPage.processedHeight = processed.height;
 
-      setPages((prev) => [...prev, newPage]);
+      const nextPages = [...pagesRef.current, newPage];
+      pagesRef.current = nextPages;
+      setPages(nextPages);
       setActivePageId(id);
 
+      let nextCardCfg = cardConfigRef.current;
       if (cardRole === 'front') {
-        setCardConfig((prev) => ({ ...prev, frontPageId: id }));
+        nextCardCfg = { ...nextCardCfg, frontPageId: id };
+        cardConfigRef.current = nextCardCfg;
+        setCardConfig(nextCardCfg);
       } else if (cardRole === 'back') {
-        setCardConfig((prev) => ({ ...prev, backPageId: id }));
+        nextCardCfg = { ...nextCardCfg, backPageId: id };
+        cardConfigRef.current = nextCardCfg;
+        setCardConfig(nextCardCfg);
       }
+
+      // Auto-create or update dedicated ScanBatchFolder immediately
+      const currBatchId = activeBatchIdRef.current;
+      const now = Date.now();
+      if (!currBatchId) {
+        const newBatchId = `batch-${now}-${Math.random().toString(36).slice(2, 6)}`;
+        const folder: ScanBatchFolder = {
+          id: newBatchId,
+          name: buildDefaultBatchName(opts?.batchName),
+          pages: nextPages,
+          activePageId: id,
+          cardConfig: nextCardCfg,
+          createdAt: now,
+          updatedAt: now,
+        };
+        activeBatchIdRef.current = newBatchId;
+        setActiveBatchId(newBatchId);
+        setScanBatches((prev) => {
+          const next = [folder, ...prev];
+          scanBatchesRef.current = next;
+          return next;
+        });
+        void putScanBatch(folder);
+      } else {
+        const existingBatch = scanBatchesRef.current.find((b) => b.id === currBatchId);
+        const updatedFolder: ScanBatchFolder = existingBatch
+          ? {
+              ...existingBatch,
+              pages: nextPages,
+              activePageId: id,
+              cardConfig: nextCardCfg,
+              updatedAt: now,
+            }
+          : {
+              id: currBatchId,
+              name: buildDefaultBatchName(opts?.batchName),
+              pages: nextPages,
+              activePageId: id,
+              cardConfig: nextCardCfg,
+              createdAt: now,
+              updatedAt: now,
+            };
+        setScanBatches((prev) => {
+          const next = [updatedFolder, ...prev.filter((b) => b.id !== currBatchId)];
+          scanBatchesRef.current = next;
+          return next;
+        });
+        void putScanBatch(updatedFolder);
+      }
+
       return newPage;
     },
-    [lang]
+    [buildDefaultBatchName, lang]
   );
 
   const handleImportPhotosFromHomeOrTools = useCallback(
-    async (files: FileList) => {
+    async (files: FileList, opts?: { targetBatchId?: string }) => {
       if (!files || files.length === 0) return;
+
+      let suggestedBatchName: string | undefined;
+      if (opts?.targetBatchId) {
+        if (opts.targetBatchId !== activeBatchIdRef.current) {
+          flushCurrentBatchToStorage();
+          const targetBatch = scanBatchesRef.current.find((b) => b.id === opts.targetBatchId);
+          if (targetBatch) {
+            activeBatchIdRef.current = targetBatch.id;
+            setActiveBatchId(targetBatch.id);
+            pagesRef.current = targetBatch.pages;
+            setPages(targetBatch.pages);
+            setActivePageId(targetBatch.activePageId ?? targetBatch.pages[0]?.id ?? null);
+            cardConfigRef.current = targetBatch.cardConfig;
+            setCardConfig(targetBatch.cardConfig);
+          }
+        }
+      } else {
+        // Every newly imported group auto-saves into its own fresh dedicated ScanBatchFolder
+        flushCurrentBatchToStorage();
+        setRetakeTargetPageId(null);
+        retakeTargetPageIdRef.current = null;
+        activeBatchIdRef.current = null;
+        setActiveBatchId(null);
+        pagesRef.current = [];
+        setPages([]);
+        setActivePageId(null);
+        const resetPos = getPresetPositions('vertical', 85.6, 54.0, 100);
+        const resetCfg: CardA4Config = {
+          frontPageId: null,
+          backPageId: null,
+          layout: 'vertical',
+          cardWidthMm: 85.6,
+          cardHeightMm: 54.0,
+          scalePercent: 100,
+          showCutGuides: true,
+          frontPos: resetPos.frontPos,
+          backPos: resetPos.backPos,
+        };
+        cardConfigRef.current = resetCfg;
+        setCardConfig(resetCfg);
+
+        const firstBase = files[0].name.replace(/\.[^/.]+$/, '').trim();
+        suggestedBatchName =
+          files.length === 1 && firstBase
+            ? firstBase
+            : isRtl
+              ? `مجموعة مستوردة (${files.length} صور)`
+              : `Imported Batch (${files.length})`;
+      }
+
       setImportProgress({ done: 0, total: files.length });
       let firstAddedId: string | null = null;
       try {
@@ -651,6 +936,7 @@ export default function App() {
               const added = await handleAddImage(rendered[pIdx].dataUrl, {
                 autoCorners: true,
                 title: `${file.name.replace(/\.pdf$/i, '')} - ${pIdx + 1}`,
+                batchName: suggestedBatchName,
               });
               if (!firstAddedId) firstAddedId = added.id;
             }
@@ -661,7 +947,12 @@ export default function App() {
               reader.onerror = reject;
               reader.readAsDataURL(file);
             });
-            const added = await handleAddImage(dataUrl, { autoCorners: true });
+            const cleanBase = file.name.replace(/\.[^/.]+$/, '').trim();
+            const added = await handleAddImage(dataUrl, {
+              autoCorners: true,
+              title: cleanBase || undefined,
+              batchName: suggestedBatchName,
+            });
             if (!firstAddedId) firstAddedId = added.id;
           }
           setImportProgress({ done: i + 1, total: files.length });
@@ -669,13 +960,22 @@ export default function App() {
         if (firstAddedId) {
           setActivePageId(firstAddedId);
           setBatchPreferCardNext(false);
+          showNotice(
+            opts?.targetBatchId
+              ? isRtl
+                ? 'تمت إضافة الصور إلى المجلد بنجاح'
+                : 'Photos added to folder'
+              : isRtl
+                ? 'تم حفظ المجموعة تلقائياً في مجلد خاص بها'
+                : 'Batch auto-saved to its own folder'
+          );
           openWorkspace('batch-review');
         }
       } finally {
         setImportProgress(null);
       }
     },
-    [handleAddImage, openWorkspace]
+    [flushCurrentBatchToStorage, handleAddImage, isRtl, openWorkspace, showNotice]
   );
 
   const handleConfigurePinLock = useCallback(() => {
@@ -820,6 +1120,56 @@ export default function App() {
     });
   }, []);
 
+  const handleReorderPage = useCallback((fromId: string, toId: string) => {
+    setPages((prev) => {
+      const fromIdx = prev.findIndex((p) => p.id === fromId);
+      const toIdx = prev.findIndex((p) => p.id === toId);
+      if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(fromIdx, 1);
+      copy.splice(toIdx, 0, moved);
+      return copy;
+    });
+  }, []);
+
+  const handleApplyEnhancementsToAll = useCallback(
+    (enhancements: EnhancementSettings) => {
+      const list = pagesRef.current;
+      if (list.length <= 1) return;
+      const updated = list.map((p) => ({
+        ...p,
+        enhancements: { ...enhancements },
+      }));
+      setPages(updated);
+      updated.forEach((p) => scheduleReprocess(p));
+      showNotice(
+        isRtl
+          ? `تم تطبيق الفلتر والتحسينات على جميع الصفحات (${updated.length})`
+          : `Applied filter & adjustments to all ${updated.length} pages`
+      );
+    },
+    [isRtl, scheduleReprocess, showNotice]
+  );
+
+  const handleApplyFilterToAll = useCallback(
+    (filter: FilterPreset) => {
+      const list = pagesRef.current;
+      if (list.length <= 1) return;
+      const updated = list.map((p) => ({
+        ...p,
+        enhancements: { ...p.enhancements, filter },
+      }));
+      setPages(updated);
+      updated.forEach((p) => scheduleReprocess(p));
+      showNotice(
+        isRtl
+          ? `تم تطبيق الفلتر على جميع الصفحات (${updated.length})`
+          : `Applied filter to all ${updated.length} pages`
+      );
+    },
+    [isRtl, scheduleReprocess, showNotice]
+  );
+
   const handleAssignCardRole = useCallback((id: string, role: 'front' | 'back') => {
     setPages((prev) =>
       prev.map((p) => {
@@ -835,31 +1185,202 @@ export default function App() {
     }));
   }, []);
 
+  const handleStartNewScanBatch = useCallback(
+    (mode: CaptureMode = 'single') => {
+      flushCurrentBatchToStorage();
+      setRetakeTargetPageId(null);
+      retakeTargetPageIdRef.current = null;
+      activeBatchIdRef.current = null;
+      setActiveBatchId(null);
+      pagesRef.current = [];
+      setPages([]);
+      setActivePageId(null);
+      const resetPos = getPresetPositions('vertical', 85.6, 54.0, 100);
+      const resetCfg: CardA4Config = {
+        frontPageId: null,
+        backPageId: null,
+        layout: 'vertical',
+        cardWidthMm: 85.6,
+        cardHeightMm: 54.0,
+        scalePercent: 100,
+        showCutGuides: true,
+        frontPos: resetPos.frontPos,
+        backPos: resetPos.backPos,
+      };
+      cardConfigRef.current = resetCfg;
+      setCardConfig(resetCfg);
+      setCaptureMode(mode);
+      openWorkspace('capture');
+    },
+    [flushCurrentBatchToStorage, openWorkspace]
+  );
+
+  const handleOpenScanBatch = useCallback(
+    (
+      batchId: string,
+      nextView: 'batch-review' | 'edit' | 'capture' | 'export' = 'batch-review',
+      mode: CaptureMode = 'batch'
+    ) => {
+      if (batchId !== activeBatchIdRef.current) {
+        flushCurrentBatchToStorage();
+        const batch = scanBatchesRef.current.find((b) => b.id === batchId);
+        if (!batch) return;
+        activeBatchIdRef.current = batch.id;
+        setActiveBatchId(batch.id);
+        pagesRef.current = batch.pages;
+        setPages(batch.pages);
+        setActivePageId(batch.activePageId ?? batch.pages[0]?.id ?? null);
+        if (batch.cardConfig) {
+          cardConfigRef.current = batch.cardConfig;
+          setCardConfig(batch.cardConfig);
+        }
+      }
+      setRetakeTargetPageId(null);
+      retakeTargetPageIdRef.current = null;
+      if (nextView === 'capture') {
+        setCaptureMode(mode);
+      } else if (nextView === 'export') {
+        setExportSource('pages');
+      } else if (nextView === 'edit') {
+        setEditorSubTabIntent('clean');
+      }
+      openWorkspace(nextView);
+    },
+    [flushCurrentBatchToStorage, openWorkspace]
+  );
+
+  const handleAppendPhotosToBatch = useCallback(
+    async (batchId: string, files: FileList) => {
+      await handleImportPhotosFromHomeOrTools(files, { targetBatchId: batchId });
+    },
+    [handleImportPhotosFromHomeOrTools]
+  );
+
+  const handleRenameScanBatch = useCallback(
+    async (batchId: string, newName: string) => {
+      const target = scanBatchesRef.current.find((b) => b.id === batchId);
+      if (!target) return;
+      const updated: ScanBatchFolder = {
+        ...target,
+        name: newName,
+        updatedAt: Date.now(),
+      };
+      setScanBatches((prev) => prev.map((b) => (b.id === batchId ? updated : b)));
+      await putScanBatch(updated);
+      showNotice(isRtl ? 'تم تغيير اسم المجلد بنجاح' : 'Batch folder renamed');
+    },
+    [isRtl, showNotice]
+  );
+
+  const handleDeleteScanBatch = useCallback(async (batchId: string) => {
+    await removeScanBatch(batchId);
+    setScanBatches((prev) => prev.filter((b) => b.id !== batchId));
+    if (activeBatchIdRef.current === batchId) {
+      activeBatchIdRef.current = null;
+      setActiveBatchId(null);
+      pagesRef.current = [];
+      setPages([]);
+      setActivePageId(null);
+      await clearActiveDraft();
+    }
+  }, []);
+
+  const handleStartRetakePage = useCallback(
+    (pageId: string, batchId?: string) => {
+      if (batchId && batchId !== activeBatchIdRef.current) {
+        flushCurrentBatchToStorage();
+        const batch = scanBatchesRef.current.find((b) => b.id === batchId);
+        if (batch) {
+          activeBatchIdRef.current = batch.id;
+          setActiveBatchId(batch.id);
+          pagesRef.current = batch.pages;
+          setPages(batch.pages);
+          if (batch.cardConfig) {
+            cardConfigRef.current = batch.cardConfig;
+            setCardConfig(batch.cardConfig);
+          }
+        }
+      }
+      const target = pagesRef.current.find((p) => p.id === pageId);
+      setActivePageId(pageId);
+      setRetakeReturnView(activeView === 'edit' ? 'edit' : 'batch-review');
+      setRetakeTargetPageId(pageId);
+      retakeTargetPageIdRef.current = pageId;
+      setCaptureMode(target && target.cardRole !== 'none' ? 'id-card' : 'single');
+      openWorkspace('capture');
+    },
+    [activeView, flushCurrentBatchToStorage, openWorkspace]
+  );
+
+  const handleReplacePageFromFile = useCallback(
+    async (pageId: string, file: File) => {
+      if (isPdfFile(file)) {
+        const rendered = await renderPdfToImages(file, { scale: 1.65, maxPages: 1 });
+        if (rendered[0]) {
+          await handleAddImage(rendered[0].dataUrl, {
+            autoCorners: true,
+            replacePageId: pageId,
+          });
+          showNotice(isRtl ? 'تم استبدال الصورة بنجاح' : 'Page image replaced');
+        }
+        return;
+      }
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      await handleAddImage(dataUrl, {
+        autoCorners: true,
+        replacePageId: pageId,
+      });
+      showNotice(isRtl ? 'تم استبدال الصورة بنجاح' : 'Page image replaced');
+    },
+    [handleAddImage, isRtl, showNotice]
+  );
+
   const handleUploadCardSide = useCallback(
     async (side: 'front' | 'back', dataUrl: string) => {
-      await handleAddImage(dataUrl, { autoCorners: true, cardRole: side });
+      await handleAddImage(dataUrl, {
+        autoCorners: true,
+        cardRole: side,
+        batchName: isRtl ? 'بطاقة شخصية A4' : 'ID Card A4',
+      });
     },
-    [handleAddImage]
+    [handleAddImage, isRtl]
   );
 
   const handleLoadSampleDoc = useCallback(async () => {
+    flushCurrentBatchToStorage();
+    activeBatchIdRef.current = null;
+    setActiveBatchId(null);
+    pagesRef.current = [];
+    setPages([]);
     const sample = generateSampleDocument();
     const added = await handleAddImage(sample.dataUrl, {
       suggestedCorners: sample.suggestedCorners,
       title: lang === 'ar' ? 'مستند تجريبي' : 'Sample Document',
+      batchName: lang === 'ar' ? 'مستند تجريبي' : 'Sample Document',
     });
     setActivePageId(added.id);
     setEditorSubTabIntent('clean');
     openWorkspace('edit');
-  }, [handleAddImage, lang, openWorkspace]);
+  }, [flushCurrentBatchToStorage, handleAddImage, lang, openWorkspace]);
 
   const handleLoadSampleIdPair = useCallback(async () => {
+    flushCurrentBatchToStorage();
+    activeBatchIdRef.current = null;
+    setActiveBatchId(null);
+    pagesRef.current = [];
+    setPages([]);
     const front = generateSampleIdCard('front');
     const back = generateSampleIdCard('back');
     await handleAddImage(front.dataUrl, {
       suggestedCorners: front.suggestedCorners,
       cardRole: 'front',
       title: lang === 'ar' ? 'وجه البطاقة (تجريبي)' : 'ID Front (Sample)',
+      batchName: lang === 'ar' ? 'بطاقة تجريبية A4' : 'Sample ID Card',
     });
     await handleAddImage(back.dataUrl, {
       suggestedCorners: back.suggestedCorners,
@@ -867,7 +1388,7 @@ export default function App() {
       title: lang === 'ar' ? 'ظهر البطاقة (تجريبي)' : 'ID Back (Sample)',
     });
     openWorkspace('card-a4');
-  }, [handleAddImage, lang, openWorkspace]);
+  }, [flushCurrentBatchToStorage, handleAddImage, lang, openWorkspace]);
 
   const handleUpdatePageOcr = useCallback((id: string, text: string) => {
     setPages((prev) => prev.map((p) => (p.id === id ? { ...p, ocrText: text } : p)));
@@ -1054,13 +1575,11 @@ export default function App() {
           break;
 
         case 'scan-books':
-          setCaptureMode('batch');
-          openWorkspace('capture');
+          handleStartNewScanBatch('batch');
           break;
 
         case 'whiteboard':
-          setCaptureMode('whiteboard');
-          openWorkspace('capture');
+          handleStartNewScanBatch('whiteboard');
           break;
 
         case 'timestamp-stamp':
@@ -1089,17 +1608,248 @@ export default function App() {
           setCaptureMode('qr');
           openWorkspace('capture');
           break;
+
+        case 'print-doc':
+          if (currentPages.length === 0) {
+            showNotice(
+              isRtl
+                ? 'أضف صفحات أو افتح مجلداً من تبويب الملفات للطباعة'
+                : 'Capture pages or open a saved folder from Files to print'
+            );
+          } else {
+            triggerPrint('pages');
+          }
+          break;
       }
     },
-    [activePageId, handleConfigurePinLock, handleUpdatePage, isRtl, openWorkspace, showNotice]
+    [activePageId, handleConfigurePinLock, handleStartNewScanBatch, handleUpdatePage, isRtl, openWorkspace, showNotice]
   );
 
-  const triggerPrint = (src: 'pages' | 'card-a4') => {
-    setPrintSource(src);
-    setTimeout(() => {
-      window.print();
-    }, 80);
-  };
+  const runWindowPrintWithUrls = useCallback(async (urls: string[]) => {
+    await Promise.all(
+      urls.map(
+        (src) =>
+          new Promise<void>((resolve) => {
+            const img = new Image();
+            img.onload = () => resolve();
+            img.onerror = () => resolve();
+            img.src = src;
+          })
+      )
+    );
+    await new Promise((r) => setTimeout(r, 90));
+    window.print();
+  }, []);
+
+  const triggerPrint = useCallback(
+    (src: 'pages' | 'card-a4') => {
+      setPrintOverrideImages(null);
+      setPrintSource(src);
+      const urls =
+        src === 'card-a4'
+          ? [
+              pagesRef.current.find((p) => p.id === cardConfigRef.current.frontPageId)
+                ?.processedDataUrl,
+              pagesRef.current.find((p) => p.id === cardConfigRef.current.backPageId)
+                ?.processedDataUrl,
+            ].filter((u): u is string => Boolean(u))
+          : pagesRef.current.map((p) => p.processedDataUrl);
+      if (urls.length === 0) return;
+      void runWindowPrintWithUrls(urls);
+    },
+    [runWindowPrintWithUrls]
+  );
+
+  const handlePrintScanBatch = useCallback(
+    (batchId: string) => {
+      const batch = scanBatchesRef.current.find((b) => b.id === batchId);
+      if (!batch || batch.pages.length === 0) return;
+      const items = batch.pages.map((p) => ({ title: p.title, url: p.processedDataUrl }));
+      setPrintOverrideImages(items);
+      setPrintSource('custom');
+      void runWindowPrintWithUrls(items.map((i) => i.url));
+    },
+    [runWindowPrintWithUrls]
+  );
+
+  const handlePrintSavedDoc = useCallback(
+    async (doc: SavedDocumentRecord) => {
+      const executePrint = async () => {
+        if (doc.pageDataUrls && doc.pageDataUrls.length > 0) {
+          const items = doc.pageDataUrls.map((url, idx) => ({
+            title: `${doc.name} - ${idx + 1}`,
+            url,
+          }));
+          setPrintOverrideImages(items);
+          setPrintSource('custom');
+          await runWindowPrintWithUrls(items.map((i) => i.url));
+          return;
+        }
+        if (doc.format === 'pdf') {
+          showNotice(isRtl ? 'جاري تجهيز صفحات PDF للطباعة...' : 'Preparing PDF pages for printing...');
+          try {
+            const rendered = await renderPdfToImages(doc.blob, { scale: 2.0, maxPages: 40 });
+            if (rendered.length > 0) {
+              const items = rendered.map((r, idx) => ({
+                title: `${doc.name} - ${idx + 1}`,
+                url: r.dataUrl,
+              }));
+              setPrintOverrideImages(items);
+              setPrintSource('custom');
+              await runWindowPrintWithUrls(items.map((i) => i.url));
+              return;
+            }
+          } catch {
+            // fallback notice below
+          }
+        }
+        showNotice(
+          isRtl
+            ? 'لا يمكن طباعة هذا النوع مباشرة — يمكنك تحميله وفتحه للطباعة'
+            : 'Direct print is supported for scans and PDFs; download to print Word/CSV'
+        );
+      };
+
+      if (doc.isLocked) {
+        setPinModal({
+          mode: 'unlock-action',
+          title: isRtl ? 'ملف محمي — أدخل رمز PIN للطباعة' : 'Locked File — Enter PIN to print',
+          onUnlocked: () => {
+            setPinModal(null);
+            void executePrint();
+          },
+        });
+      } else {
+        await executePrint();
+      }
+    },
+    [isRtl, runWindowPrintWithUrls, showNotice]
+  );
+
+  useEffect(() => {
+    const onAfterPrint = () => {
+      setPrintOverrideImages(null);
+    };
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => window.removeEventListener('afterprint', onAfterPrint);
+  }, []);
+
+  // Global Desktop Keyboard Shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (appLocked) return;
+
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      const isTyping =
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        Boolean(target?.isContentEditable);
+
+      if (e.key === 'Escape') {
+        if (showGuide) {
+          setShowGuide(false);
+          return;
+        }
+        if (pdfToolsModal) {
+          setPdfToolsModal(null);
+          return;
+        }
+        if (pinModal) {
+          setPinModal(null);
+          return;
+        }
+        if (activeView === 'capture') {
+          setRetakeTargetPageId(null);
+          retakeTargetPageIdRef.current = null;
+          openWorkspace(lastMainTab);
+          return;
+        }
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        openWorkspace('files');
+        setTimeout(() => {
+          document.getElementById('files-search-input')?.focus();
+        }, 60);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+        if (pagesRef.current.length > 0) {
+          e.preventDefault();
+          triggerPrint(activeView === 'card-a4' ? 'card-a4' : 'pages');
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 's' || e.key.toLowerCase() === 'e')) {
+        if (pagesRef.current.length > 0) {
+          e.preventDefault();
+          setExportSource('pages');
+          openWorkspace('export');
+        }
+        return;
+      }
+
+      if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (activeView === 'edit' || activeView === 'batch-review') {
+        const list = pagesRef.current;
+        const curr = list.find((p) => p.id === activePageId) ?? list[0];
+        if (!curr) return;
+
+        if (e.key.toLowerCase() === 'r') {
+          e.preventDefault();
+          handleRotatePage(curr.id);
+          return;
+        }
+
+        const idx = list.findIndex((p) => p.id === curr.id);
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          const step = e.key === 'ArrowRight' ? (isRtl ? -1 : 1) : isRtl ? 1 : -1;
+          const nextIdx = idx + step;
+          if (nextIdx >= 0 && nextIdx < list.length) {
+            e.preventDefault();
+            setActivePageId(list[nextIdx].id);
+          }
+          return;
+        }
+
+        const filterMap: Record<string, FilterPreset> = {
+          '1': 'original',
+          '2': 'enhanced_color',
+          '3': 'grayscale',
+          '4': 'bw_contrast',
+        };
+        if (filterMap[e.key]) {
+          e.preventDefault();
+          handleUpdatePage(curr.id, (prev) => ({
+            ...prev,
+            enhancements: { ...prev.enhancements, filter: filterMap[e.key] },
+          }));
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activePageId,
+    activeView,
+    appLocked,
+    handleRotatePage,
+    handleUpdatePage,
+    isRtl,
+    lastMainTab,
+    openWorkspace,
+    pdfToolsModal,
+    pinModal,
+    showGuide,
+    triggerPrint,
+  ]);
 
   const mainNavItems: { id: MainTab; label: string; icon: typeof Home }[] = [
     { id: 'home', label: isRtl ? 'الصفحة الرئيسية' : 'Home', icon: Home },
@@ -1194,10 +1944,7 @@ export default function App() {
           })}
           <button
             type="button"
-            onClick={() => {
-              setCaptureMode('single');
-              openWorkspace('capture');
-            }}
+            onClick={() => handleStartNewScanBatch('single')}
             className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
           >
             <Camera className="w-4 h-4" />
@@ -1307,6 +2054,8 @@ export default function App() {
           <HomeView
             lang={lang}
             pages={pages}
+            scanBatches={scanBatches}
+            activeBatchId={activeBatchId}
             savedDocs={savedDocs}
             googleUser={googleUser}
             effectiveOnline={effectiveOnline}
@@ -1315,10 +2064,16 @@ export default function App() {
               setFilesSearchSeed(q);
               openWorkspace('files');
             }}
-            onOpenCapture={() => {
-              setCaptureMode('single');
+            onOpenCapture={() => handleStartNewScanBatch('single')}
+            onContinueCurrentCapture={() => {
+              setCaptureMode('batch');
               openWorkspace('capture');
             }}
+            onOpenScanBatch={handleOpenScanBatch}
+            onAppendPhotosToBatch={handleAppendPhotosToBatch}
+            onPrintPages={() => triggerPrint('pages')}
+            onPrintScanBatch={handlePrintScanBatch}
+            onPrintSavedDoc={handlePrintSavedDoc}
             onOpenIdCard={() => openWorkspace('card-a4')}
             onOpenOcr={() => {
               setOcrOutputMode('word');
@@ -1345,6 +2100,8 @@ export default function App() {
           <FilesView
             lang={lang}
             pages={pages}
+            scanBatches={scanBatches}
+            activeBatchId={activeBatchId}
             savedDocs={savedDocs}
             folders={folders}
             googleUser={googleUser}
@@ -1354,6 +2111,14 @@ export default function App() {
             onImportPhotos={handleImportPhotosFromHomeOrTools}
             onCreateFolder={handleCreateFolder}
             onMoveDocToFolder={handleMoveDocToFolder}
+            onRenameDoc={handleRenameDoc}
+            onOpenScanBatch={handleOpenScanBatch}
+            onAppendPhotosToBatch={handleAppendPhotosToBatch}
+            onRenameScanBatch={handleRenameScanBatch}
+            onDeleteScanBatch={handleDeleteScanBatch}
+            onPrintScanBatch={handlePrintScanBatch}
+            onPrintSavedDoc={handlePrintSavedDoc}
+            onStartRetakePage={handleStartRetakePage}
             onEditPage={(pageId) => {
               setActivePageId(pageId);
               setEditorSubTabIntent('clean');
@@ -1410,10 +2175,7 @@ export default function App() {
             onSyncAllQueued={syncAllQueued}
             onStartDemoSync={handleStartDemoSync}
             onSignInGoogle={handleSignInGoogle}
-            onOpenCapture={() => {
-              setCaptureMode('single');
-              openWorkspace('capture');
-            }}
+            onOpenCapture={() => handleStartNewScanBatch('single')}
             onOpenQrScanner={() => {
               setCaptureMode('qr');
               openWorkspace('capture');
@@ -1438,9 +2200,23 @@ export default function App() {
             t={t.capture}
             pages={pages}
             activePageId={activePage?.id ?? null}
+            activeBatchName={scanBatches.find((b) => b.id === activeBatchId)?.name ?? null}
+            retakeTargetPage={
+              retakeTargetPageId
+                ? pages.find((p) => p.id === retakeTargetPageId) ?? null
+                : null
+            }
             captureMode={captureMode}
             onChangeMode={setCaptureMode}
             onAddImage={handleAddImage}
+            onStartNewBatch={() => handleStartNewScanBatch(captureMode)}
+            onStartRetakePage={(id) => handleStartRetakePage(id)}
+            onCancelRetake={() => {
+              setRetakeTargetPageId(null);
+              retakeTargetPageIdRef.current = null;
+              openWorkspace(retakeReturnView);
+            }}
+            onRetakeCompleted={() => openWorkspace(retakeReturnView)}
             onSelectPage={setActivePageId}
             onRotatePage={handleRotatePage}
             onDeletePage={handleDeletePage}
@@ -1462,7 +2238,11 @@ export default function App() {
               openWorkspace('ocr');
             }}
             onOpenTools={() => openWorkspace('tools')}
-            onCloseCamera={() => openWorkspace(lastMainTab)}
+            onCloseCamera={() => {
+              setRetakeTargetPageId(null);
+              retakeTargetPageIdRef.current = null;
+              openWorkspace(lastMainTab);
+            }}
             onLoadSampleIdPair={handleLoadSampleIdPair}
           />
         )}
@@ -1472,11 +2252,18 @@ export default function App() {
             lang={lang}
             pages={pages}
             activePageId={activePage?.id ?? null}
+            activeBatchName={scanBatches.find((b) => b.id === activeBatchId)?.name ?? null}
             preferCardNext={batchPreferCardNext}
             onSelectPage={setActivePageId}
             onUpdatePage={handleUpdatePage}
             onRotatePage={handleRotatePage}
             onDeletePage={handleDeletePage}
+            onMovePage={handleMovePage}
+            onReorderPage={handleReorderPage}
+            onApplyFilterToAll={handleApplyFilterToAll}
+            onStartRetakePage={(pageId) => handleStartRetakePage(pageId)}
+            onReplacePageFromFile={handleReplacePageFromFile}
+            onPrintBatch={() => triggerPrint('pages')}
             onApproveAllAndContinue={(target) => {
               if (target === 'export') {
                 setExportSource('pages');
@@ -1498,6 +2285,7 @@ export default function App() {
             t={t.edit}
             pages={pages}
             activePage={activePage}
+            activeBatchName={scanBatches.find((b) => b.id === activeBatchId)?.name ?? null}
             requestedSubTab={editorSubTabIntent}
             requestedRetouchTool={editorRetouchIntent}
             onClearEditorIntent={() => {
@@ -1508,6 +2296,10 @@ export default function App() {
             onUpdatePage={handleUpdatePage}
             onRotatePage={handleRotatePage}
             onAssignCardRole={handleAssignCardRole}
+            onApplyEnhancementsToAll={handleApplyEnhancementsToAll}
+            onStartRetakePage={(pageId) => handleStartRetakePage(pageId)}
+            onReplacePageFromFile={handleReplacePageFromFile}
+            onPrintPages={() => triggerPrint('pages')}
             onGoCapture={() => openWorkspace('capture')}
             onGoExport={() => {
               setExportSource('pages');
@@ -1613,10 +2405,7 @@ export default function App() {
       {(activeView === 'home' || activeView === 'files') && (
         <button
           type="button"
-          onClick={() => {
-            setCaptureMode('single');
-            openWorkspace('capture');
-          }}
+          onClick={() => handleStartNewScanBatch('single')}
           aria-label={isRtl ? 'التقاط بالكاميرا' : 'Open Camera Scanner'}
           className="fixed bottom-20 end-5 z-40 lg:hidden w-14 h-14 rounded-full bg-teal-600 hover:bg-teal-500 active:scale-95 text-white shadow-lg shadow-teal-900/25 flex items-center justify-center transition-transform cursor-pointer no-print"
         >
@@ -1676,11 +2465,18 @@ export default function App() {
             });
           }}
           onSendRenderedImagesToBatch={async (dataUrls, baseTitle) => {
+            flushCurrentBatchToStorage();
+            activeBatchIdRef.current = null;
+            setActiveBatchId(null);
+            pagesRef.current = [];
+            setPages([]);
+            setActivePageId(null);
             let firstId: string | null = null;
             for (let i = 0; i < dataUrls.length; i++) {
               const added = await handleAddImage(dataUrls[i], {
                 autoCorners: true,
                 title: `${baseTitle} - ${i + 1}`,
+                batchName: baseTitle,
               });
               if (!firstId) firstId = added.id;
             }
@@ -1748,13 +2544,23 @@ export default function App() {
               />
             )}
           </div>
+        ) : printSource === 'custom' && printOverrideImages && printOverrideImages.length > 0 ? (
+          printOverrideImages.map((item, idx) => (
+            <div key={`${item.title}-${idx}`} className="print-page bg-white">
+              <img
+                src={item.url}
+                alt={item.title}
+                style={{ maxWidth: '196mm', maxHeight: '282mm', objectFit: 'contain' }}
+              />
+            </div>
+          ))
         ) : (
           pages.map((p) => (
             <div key={p.id} className="print-page bg-white">
               <img
                 src={p.processedDataUrl}
                 alt={p.title}
-                style={{ maxWidth: '190mm', maxHeight: '277mm', objectFit: 'contain' }}
+                style={{ maxWidth: '196mm', maxHeight: '282mm', objectFit: 'contain' }}
               />
             </div>
           ))
