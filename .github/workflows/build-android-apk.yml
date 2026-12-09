@@ -44,11 +44,14 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          api-level: 35
+          build-tools: 35.0.0
+          cmdline-tools-version: latest
 
-      - name: Accept Android SDK Licenses & Install SDK 35
+      - name: Accept Android SDK Licenses
         run: |
           yes | sdkmanager --licenses || true
-          sdkmanager "platforms;android-35" "platform-tools" "build-tools;35.0.0" || true
 
       - name: Install Node dependencies
         run: |
