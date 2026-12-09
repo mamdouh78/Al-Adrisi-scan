@@ -40,10 +40,10 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Accept Android SDK Licenses & Install SDK 37
+      - name: Accept Android SDK Licenses & Install SDK 34
         run: |
           yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-37" "platform-tools"
+          sdkmanager "platforms;android-34" "platform-tools"
 
       - name: Install Node dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund

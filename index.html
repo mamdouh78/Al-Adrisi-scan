@@ -22,6 +22,18 @@
       href="https://fonts.googleapis.com/css2?family=Cairo:wght@600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script>
+      if (typeof window !== 'undefined' && typeof window.Iterator === 'undefined') {
+        window.Iterator = {
+          from(iterable) {
+            if (iterable && typeof iterable[Symbol.iterator] === 'function') {
+              return iterable[Symbol.iterator]();
+            }
+            return iterable;
+          }
+        };
+      }
+    </script>
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased selection:bg-teal-600 selection:text-white">
     <div id="root"></div>
