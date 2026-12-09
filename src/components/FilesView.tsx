@@ -10,10 +10,7 @@ import {
   FileSpreadsheet,
   FileText,
   Folder,
-  FolderInput,
   FolderOpen,
-  FolderPlus,
-  ImagePlus,
   Layers,
   LayoutGrid,
   List,
@@ -39,6 +36,7 @@ import {
   ScannedPage,
 } from '../types';
 import { formatBytes } from '../utils/exportUtils';
+import { ToolIcon } from './ToolIcon';
 
 interface FilesViewProps {
   lang: Language;
@@ -143,7 +141,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
       if (selectedFolderId && d.folderId !== selectedFolderId) return false;
       if (filter === 'pdf' && d.format !== 'pdf') return false;
       if (filter === 'docx' && d.format !== 'docx') return false;
-      if (filter === 'csv' && d.format !== 'csv') return false;
+      if (filter === 'csv' && d.format !== 'csv' && d.format !== 'xlsx') return false;
       if (filter === 'id-card' && d.category !== 'id-card') return false;
       if (search.trim() && !d.name.toLowerCase().includes(search.trim().toLowerCase())) {
         return false;
@@ -248,9 +246,9 @@ export const FilesView: React.FC<FilesViewProps> = ({
         <button
           type="button"
           onClick={() => setShowNewFolderBox((v) => !v)}
-          className="bg-white border border-slate-200 hover:border-teal-600 rounded-2xl p-3 flex flex-col items-center justify-center gap-1.5 min-h-[82px] transition-colors cursor-pointer"
+          className="bg-white border border-slate-200 hover:border-teal-600 rounded-2xl p-3 flex flex-col items-center justify-center gap-2 min-h-[88px] transition-colors cursor-pointer group"
         >
-          <FolderPlus className="w-6 h-6 text-sky-600" />
+          <ToolIcon id="new-folder" size="sm" />
           <span className="text-xs font-semibold text-slate-800">
             {isRtl ? 'إنشاء مجلد' : 'New Folder'}
           </span>
@@ -258,9 +256,9 @@ export const FilesView: React.FC<FilesViewProps> = ({
         <button
           type="button"
           onClick={() => photoInputRef.current?.click()}
-          className="bg-white border border-slate-200 hover:border-teal-600 rounded-2xl p-3 flex flex-col items-center justify-center gap-1.5 min-h-[82px] transition-colors cursor-pointer"
+          className="bg-white border border-slate-200 hover:border-teal-600 rounded-2xl p-3 flex flex-col items-center justify-center gap-2 min-h-[88px] transition-colors cursor-pointer group"
         >
-          <ImagePlus className="w-6 h-6 text-teal-600" />
+          <ToolIcon id="import-photos" size="sm" />
           <span className="text-xs font-semibold text-slate-800">
             {isRtl ? 'استيراد صور' : 'Import Photos'}
           </span>
@@ -268,9 +266,9 @@ export const FilesView: React.FC<FilesViewProps> = ({
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          className="bg-white border border-slate-200 hover:border-teal-600 rounded-2xl p-3 flex flex-col items-center justify-center gap-1.5 min-h-[82px] transition-colors cursor-pointer"
+          className="bg-white border border-slate-200 hover:border-teal-600 rounded-2xl p-3 flex flex-col items-center justify-center gap-2 min-h-[88px] transition-colors cursor-pointer group"
         >
-          <FolderInput className="w-6 h-6 text-indigo-600" />
+          <ToolIcon id="import-files" size="sm" />
           <span className="text-xs font-semibold text-slate-800">
             {isRtl ? 'استيراد ملفات' : 'Import Files'}
           </span>
@@ -301,7 +299,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
 
       {/* Auto-Saved Scan Batch Folders Section */}
       {filteredBatches.length > 0 && selectedFolderId === null && filter === 'all' && (
-        <section className="bg-white border border-slate-200 rounded-3xl p-4 space-y-3.5">
+        <section className="bg-white border border-slate-200/80 rounded-3xl p-4 space-y-3.5 shadow-xs">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <FolderOpen className="w-5 h-5 text-teal-700 shrink-0" />
@@ -328,8 +326,8 @@ export const FilesView: React.FC<FilesViewProps> = ({
                   key={batch.id}
                   className={`p-3.5 rounded-2xl border flex flex-col justify-between gap-3 transition-colors ${
                     isActive
-                      ? 'border-teal-600 bg-teal-50/30'
-                      : 'border-slate-200 bg-slate-50/40 hover:border-slate-300'
+                      ? 'border-teal-600 bg-teal-50/75 ring-1 ring-teal-500/25'
+                      : 'border-slate-200 bg-slate-50/50 hover:border-slate-300'
                   }`}
                 >
                   {/* Folder Top Header + Rename */}
@@ -525,7 +523,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
       )}
 
       {/* Main Files List Container */}
-      <div className="bg-white border border-slate-200 rounded-3xl p-4 space-y-4">
+      <div className="bg-white border border-slate-200/80 rounded-3xl p-4 space-y-4 shadow-xs">
         {/* Header Row: Total Count + View Mode & Sort */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -594,10 +592,10 @@ export const FilesView: React.FC<FilesViewProps> = ({
               key={btn.id}
               type="button"
               onClick={() => setFilter(btn.id)}
-              className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition-colors ${
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold shrink-0 transition-colors cursor-pointer ${
                 filter === btn.id
-                  ? 'bg-teal-700 text-white'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                  ? 'bg-teal-700 text-white shadow-xs'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
               }`}
             >
               {btn.label}
@@ -619,8 +617,8 @@ export const FilesView: React.FC<FilesViewProps> = ({
               onClick={() => setSelectedFolderId(null)}
               className={`min-h-[42px] px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-1.5 shrink-0 cursor-pointer ${
                 selectedFolderId === null
-                  ? 'border-teal-700 bg-teal-50 text-teal-900'
-                  : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                  ? 'border-teal-700 bg-teal-50 text-teal-950 font-bold ring-1 ring-teal-600/20'
+                  : 'border-slate-200 text-slate-800 hover:bg-slate-50'
               }`}
             >
               <span className="flex items-center gap-1.5">
@@ -638,8 +636,8 @@ export const FilesView: React.FC<FilesViewProps> = ({
                   onClick={() => setSelectedFolderId(folder.id)}
                   className={`min-h-[42px] px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-1.5 shrink-0 cursor-pointer ${
                     selectedFolderId === folder.id
-                      ? 'border-teal-700 bg-teal-50 text-teal-900'
-                      : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                      ? 'border-teal-700 bg-teal-50 text-teal-950 font-bold ring-1 ring-teal-600/20'
+                      : 'border-slate-200 text-slate-800 hover:bg-slate-50'
                   }`}
                 >
                   <span className="flex items-center gap-1.5 min-w-0">
@@ -726,14 +724,14 @@ export const FilesView: React.FC<FilesViewProps> = ({
                         className={`w-12 h-14 rounded-xl flex items-center justify-center shrink-0 border border-slate-200 ${
                           doc.format === 'pdf'
                             ? 'bg-rose-50 text-rose-600'
-                            : doc.format === 'csv'
+                            : doc.format === 'csv' || doc.format === 'xlsx'
                               ? 'bg-emerald-50 text-emerald-700'
                               : 'bg-sky-50 text-sky-600'
                         }`}
                       >
                         {doc.format === 'pdf' ? (
                           <FileDown className="w-5 h-5" />
-                        ) : doc.format === 'csv' ? (
+                        ) : doc.format === 'csv' || doc.format === 'xlsx' ? (
                           <FileSpreadsheet className="w-5 h-5" />
                         ) : (
                           <FileText className="w-5 h-5" />

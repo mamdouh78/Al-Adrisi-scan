@@ -7,6 +7,7 @@ import {
   CloudUpload,
   Download,
   FileDown,
+  FileSpreadsheet,
   FileText,
   FolderOpen,
   Loader2,
@@ -382,11 +383,15 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                         className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                           doc.format === 'pdf'
                             ? 'bg-rose-50 text-rose-700'
-                            : 'bg-sky-50 text-sky-700'
+                            : doc.format === 'xlsx' || doc.format === 'csv'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-sky-50 text-sky-700'
                         }`}
                       >
                         {doc.format === 'pdf' ? (
                           <FileDown className="w-5 h-5" />
+                        ) : doc.format === 'xlsx' || doc.format === 'csv' ? (
+                          <FileSpreadsheet className="w-5 h-5" />
                         ) : (
                           <FileText className="w-5 h-5" />
                         )}

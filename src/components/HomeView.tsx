@@ -5,25 +5,23 @@ import {
   ChevronRight,
   Cloud,
   CloudOff,
-  CreditCard,
   ExternalLink,
   Eye,
-  FileDown,
   FilePlus2,
+  FileSpreadsheet,
   FileText,
-  FolderInput,
   FolderOpen,
   ImagePlus,
-  LayoutGrid,
   Lock,
   Plus,
   Printer,
   ScanLine,
-  ScanText,
   Search,
   Share2,
   Sparkles,
 } from 'lucide-react';
+import { ToolIcon, VisualToolIconId } from './ToolIcon';
+import appIconUrl from '../assets/images/al_idrisi_icon.png';
 import rafiqIconUrl from '../assets/images/rafiq_quran_icon_1796767379946.jpg';
 import {
   APP_VERSION,
@@ -109,69 +107,58 @@ export const HomeView: React.FC<HomeViewProps> = ({
     onSearchFiles(searchQuery);
   };
 
-  const quickActions = [
+  const quickActions: {
+    id: string;
+    iconId: VisualToolIconId;
+    label: string;
+    onClick: () => void;
+  }[] = [
     {
       id: 'scan',
+      iconId: 'smart-scan',
       label: isRtl ? 'المسح الضوئي' : 'Smart Scan',
-      icon: ScanLine,
-      bg: 'bg-teal-50',
-      fg: 'text-teal-700',
       onClick: onOpenCapture,
     },
     {
       id: 'pdf-tools',
+      iconId: 'to-pdf',
       label: isRtl ? 'أدوات PDF' : 'PDF Tools',
-      icon: FileDown,
-      bg: 'bg-rose-50',
-      fg: 'text-rose-600',
       onClick: onOpenExport,
     },
     {
       id: 'import-photos',
+      iconId: 'import-photos',
       label: isRtl ? 'استيراد صور' : 'Import Photos',
-      icon: ImagePlus,
-      bg: 'bg-sky-50',
-      fg: 'text-sky-600',
       onClick: () => photoInputRef.current?.click(),
     },
     {
       id: 'import-files',
+      iconId: 'import-files',
       label: isRtl ? 'استيراد ملفات' : 'Import Files',
-      icon: FolderInput,
-      bg: 'bg-indigo-50',
-      fg: 'text-indigo-600',
       onClick: () => fileInputRef.current?.click(),
     },
     {
       id: 'id-card',
+      iconId: 'id-card',
       label: isRtl ? 'بطاقة ID' : 'ID Card 1:1',
-      icon: CreditCard,
-      bg: 'bg-emerald-50',
-      fg: 'text-emerald-700',
       onClick: onOpenIdCard,
     },
     {
       id: 'ocr',
+      iconId: 'extract-text',
       label: isRtl ? 'استخراج النص' : 'Extract Text',
-      icon: ScanText,
-      bg: 'bg-teal-50',
-      fg: 'text-teal-700',
       onClick: onOpenOcr,
     },
     {
       id: 'ai-clean',
+      iconId: 'sample-doc',
       label: isRtl ? 'مستند تجريبي' : 'Try Sample',
-      icon: Sparkles,
-      bg: 'bg-amber-50',
-      fg: 'text-amber-600',
       onClick: onLoadSampleDoc,
     },
     {
       id: 'all-tools',
+      iconId: 'all-tools',
       label: isRtl ? 'الكل' : 'All Tools',
-      icon: LayoutGrid,
-      bg: 'bg-slate-100',
-      fg: 'text-slate-700',
       onClick: onOpenTools,
     },
   ];
@@ -248,7 +235,52 @@ export const HomeView: React.FC<HomeViewProps> = ({
         }}
       />
 
-      {/* Top Search Bar + Sync Trigger (Matches Screenshot 4 Layout) */}
+      {/* Chic Hero Command Card (Midnight Navy -> Deep Jade with Warm Amber Glow) */}
+      <section className="hero-dark-surface relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0B253C] via-[#0E4D5D] to-[#0F766E] text-white p-5 sm:p-6 shadow-md border border-teal-900/30">
+        <div className="pointer-events-none absolute -top-20 -end-16 w-64 h-64 rounded-full bg-amber-400/15 blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-24 -start-12 w-56 h-56 rounded-full bg-teal-300/15 blur-3xl" />
+        <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <img
+              src={appIconUrl}
+              alt={isRtl ? 'الإدريسي سكان' : 'Al-Idrisi Scan'}
+              referrerPolicy="no-referrer"
+              className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl object-cover border border-white/25 shadow-lg shrink-0"
+            />
+            <div className="min-w-0 space-y-1">
+              <h1 className="text-lg sm:text-2xl font-display font-black tracking-tight text-white">
+                {isRtl ? 'الإدريسي سكان — مسح ذكي فائق السرعة' : 'Al-Idrisi Scan — Fast Smart Scanner'}
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-100 leading-relaxed">
+                {isRtl
+                  ? 'قص تلقائي للحواف، فلاتر احترافية، بطاقة 1:1، وتحويل مباشر إلى PDF و Word و Excel.'
+                  : 'Auto edge crop, clean filters, 1:1 ID A4 layout, and instant PDF, Word & Excel export.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenCapture}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-extrabold flex items-center gap-2 shadow-sm transition-colors cursor-pointer"
+            >
+              <Camera className="w-4 h-4 shrink-0" />
+              <span>{isRtl ? 'التقاط مستند' : 'Scan Document'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => photoInputRef.current?.click()}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white text-xs sm:text-sm font-bold flex items-center gap-2 backdrop-blur-sm transition-colors cursor-pointer"
+            >
+              <ImagePlus className="w-4 h-4 shrink-0" />
+              <span>{isRtl ? 'استيراد صور' : 'Import Photos'}</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Top Search Bar + Sync Trigger */}
       <div className="flex items-center gap-2.5">
         <form onSubmit={handleSearchSubmit} className="flex-1 relative">
           <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
@@ -256,8 +288,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={isRtl ? 'بحث في المستندات والملفات...' : 'Search scans and files...'}
-            className="w-full min-h-[44px] ps-10 pe-4 rounded-2xl bg-white border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-teal-600"
+            placeholder={isRtl ? 'بحث في المستندات والمجلدات...' : 'Search scans and folders...'}
+            className="w-full min-h-[46px] ps-10 pe-4 rounded-2xl bg-white border border-slate-200/90 shadow-xs text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-600/15"
           />
         </form>
 
@@ -265,7 +297,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           type="button"
           onClick={onOpenSync}
           aria-label={isRtl ? 'حالة المزامنة السحابية' : 'Cloud Sync Status'}
-          className="min-h-[44px] px-3 rounded-2xl bg-white border border-slate-200 hover:bg-slate-50 flex items-center gap-2 shrink-0 transition-colors cursor-pointer"
+          className="min-h-[46px] px-3.5 rounded-2xl bg-white border border-slate-200/90 shadow-xs hover:bg-slate-50 flex items-center gap-2 shrink-0 transition-colors cursor-pointer"
         >
           {googleUser && effectiveOnline ? (
             <Cloud className="w-5 h-5 text-sky-600" />
@@ -284,42 +316,35 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </button>
       </div>
 
-      {/* 2x4 Quick Service Icon Grid (Clean Circular Tinted Icons) */}
-      <section className="bg-white border border-slate-200 rounded-3xl p-4 sm:p-5">
+      {/* 2x4 Quick Service Icon Grid (Custom Multi-Tone Tool Icons) */}
+      <section className="bg-white border border-slate-200/80 rounded-3xl p-4 sm:p-5 shadow-xs">
         <div className="grid grid-cols-4 gap-y-5 gap-x-2 sm:gap-x-4">
-          {quickActions.map((act) => {
-            const Icon = act.icon;
-            return (
-              <button
-                key={act.id}
-                type="button"
-                onClick={act.onClick}
-                className="flex flex-col items-center gap-2 group cursor-pointer min-h-[72px]"
-              >
-                <div
-                  className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full ${act.bg} ${act.fg} flex items-center justify-center transition-transform group-hover:scale-105 group-active:scale-95`}
-                >
-                  <Icon className="w-5 h-5 sm:w-6 sm:h-6" />
-                </div>
-                <span className="text-[11px] sm:text-xs font-semibold text-slate-800 text-center leading-tight line-clamp-2">
-                  {act.label}
-                </span>
-              </button>
-            );
-          })}
+          {quickActions.map((act) => (
+            <button
+              key={act.id}
+              type="button"
+              onClick={act.onClick}
+              className="flex flex-col items-center gap-2 group cursor-pointer min-h-[78px] py-1 rounded-2xl hover:bg-slate-50/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+            >
+              <ToolIcon id={act.iconId} />
+              <span className="text-[11px] sm:text-xs font-semibold text-slate-800 text-center leading-snug line-clamp-2">
+                {act.label}
+              </span>
+            </button>
+          ))}
         </div>
       </section>
 
       {/* Recent Section ("الأخيرة") */}
-      <section className="bg-white border border-slate-200 rounded-3xl p-4 sm:p-5 space-y-4">
+      <section className="bg-white border border-slate-200/80 rounded-3xl p-4 sm:p-5 space-y-4 shadow-xs">
         <div className="flex items-center justify-between">
-          <h2 className="text-base sm:text-lg font-bold text-slate-900">
+          <h2 className="text-base sm:text-lg font-display font-extrabold text-slate-900">
             {isRtl ? 'الأخيرة' : 'Recent'}
           </h2>
           <button
             type="button"
             onClick={onOpenFiles}
-            className="min-h-[36px] px-2 text-xs sm:text-sm font-medium text-slate-500 hover:text-teal-700 flex items-center gap-1 cursor-pointer"
+            className="min-h-[36px] px-2 text-xs sm:text-sm font-semibold text-teal-800 hover:text-teal-950 flex items-center gap-1 cursor-pointer"
           >
             <span>{isRtl ? 'عرض الكل' : 'View All'}</span>
             {isRtl ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
@@ -363,7 +388,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div className="space-y-3">
             {/* Active Workspace Batch Card */}
             {filteredPages.length > 0 && (
-              <div className="p-3.5 rounded-2xl border border-teal-200 bg-teal-50/35 space-y-3">
+              <div className="p-3.5 rounded-2xl border border-teal-400 bg-teal-50/75 space-y-3">
                 <div
                   onClick={() => onEditPage(filteredPages[0].id)}
                   className="flex items-center gap-3.5 cursor-pointer"
@@ -529,12 +554,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       className={`w-12 h-14 rounded-lg flex items-center justify-center shrink-0 border border-slate-200 ${
                         doc.format === 'pdf'
                           ? 'bg-rose-50 text-rose-600'
-                          : doc.format === 'csv'
+                          : doc.format === 'csv' || doc.format === 'xlsx'
                             ? 'bg-emerald-50 text-emerald-700'
                             : 'bg-sky-50 text-sky-600'
                       }`}
                     >
-                      <FileText className="w-5 h-5" />
+                      {doc.format === 'csv' || doc.format === 'xlsx' ? (
+                        <FileSpreadsheet className="w-5 h-5" />
+                      ) : (
+                        <FileText className="w-5 h-5" />
+                      )}
                     </div>
                   )}
 

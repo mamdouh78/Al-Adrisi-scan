@@ -1,4 +1,4 @@
-export const APP_VERSION = 'v1.2.0';
+export const APP_VERSION = 'v1.3.0';
 export const DESIGNER_CREDIT_AR = 'تصميم م. ممدوح إدريس';
 export const DESIGNER_CREDIT_EN = 'Designed by Eng. Mamdouh Idris';
 

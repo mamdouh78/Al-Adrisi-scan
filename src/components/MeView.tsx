@@ -178,16 +178,17 @@ export const MeView: React.FC<MeViewProps> = ({
 
   return (
     <div className="max-w-3xl mx-auto space-y-4">
-      {/* Top Profile & Edition Header (Inspired by Mobile Profile Screenshot) */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-b from-amber-300/90 via-amber-200/80 to-amber-100/70 border border-amber-300/60 p-4 sm:p-6 text-slate-900">
+      {/* Top Profile & Edition Header (Harmonized Midnight Navy, Jade & Warm Amber) */}
+      <div className="hero-dark-surface relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0B253C] via-[#0F4C5C] to-[#0F766E] border border-teal-900/30 p-4 sm:p-6 text-white shadow-md">
+        <div className="pointer-events-none absolute -top-20 -end-16 w-60 h-60 rounded-full bg-amber-400/15 blur-3xl" />
         {/* Top Action Icons Row (QR Scan + Help/Feedback) */}
-        <div className="flex items-center justify-between mb-4">
+        <div className="relative flex items-center justify-between mb-4">
           <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={onOpenQrScanner}
               aria-label={isRtl ? 'مسح رمز QR' : 'QR Scanner'}
-              className="min-h-[44px] min-w-[44px] rounded-xl hover:bg-amber-950/10 text-slate-900 flex items-center justify-center transition-colors cursor-pointer"
+              className="min-h-[44px] min-w-[44px] rounded-xl hover:bg-white/10 text-white flex items-center justify-center transition-colors cursor-pointer"
             >
               <QrCode className="w-5 h-5" />
             </button>
@@ -195,13 +196,13 @@ export const MeView: React.FC<MeViewProps> = ({
               type="button"
               onClick={onOpenGuide}
               aria-label={isRtl ? 'دليل الاستخدام والملاحظات' : 'Guide & Feedback'}
-              className="min-h-[44px] min-w-[44px] rounded-xl hover:bg-amber-950/10 text-slate-900 flex items-center justify-center transition-colors cursor-pointer"
+              className="min-h-[44px] min-w-[44px] rounded-xl hover:bg-white/10 text-white flex items-center justify-center transition-colors cursor-pointer"
             >
               <MessageSquare className="w-5 h-5" />
             </button>
           </div>
 
-          <span className="text-xs font-semibold text-amber-950/80 font-mono-num">
+          <span className="text-xs font-semibold text-slate-100 font-mono-num">
             {effectiveOnline
               ? isRtl
                 ? 'متصل'
@@ -214,23 +215,23 @@ export const MeView: React.FC<MeViewProps> = ({
         </div>
 
         {/* User Avatar, Name/Email + Add Nickname + Storage Bar */}
-        <div className="flex items-center gap-3.5 sm:gap-4 mb-4">
+        <div className="relative flex items-center gap-3.5 sm:gap-4 mb-4">
           {user?.picture ? (
             <img
               src={user.picture}
               alt={user.name}
               referrerPolicy="no-referrer"
-              className="w-16 h-16 rounded-full border-2 border-white shadow-sm object-cover shrink-0"
+              className="w-16 h-16 rounded-full border-2 border-amber-300 shadow-sm object-cover shrink-0"
             />
           ) : (
-            <div className="w-16 h-16 rounded-full bg-white/90 border-2 border-white shadow-sm flex items-center justify-center shrink-0">
-              <User className="w-8 h-8 text-amber-700" />
+            <div className="w-16 h-16 rounded-full bg-white/15 border-2 border-amber-300/70 shadow-sm flex items-center justify-center shrink-0">
+              <User className="w-8 h-8 text-amber-300" />
             </div>
           )}
 
           <div className="flex-1 min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 truncate" dir="auto">
+              <h2 className="text-base sm:text-lg font-display font-extrabold text-white truncate" dir="auto">
                 {displayAccountTitle}
               </h2>
               <button
@@ -239,7 +240,7 @@ export const MeView: React.FC<MeViewProps> = ({
                   setDraftNickname(nickname);
                   setEditingNickname((v) => !v);
                 }}
-                className="min-h-[30px] px-2 py-0.5 rounded-lg border border-amber-900/25 bg-white/45 hover:bg-white/75 text-[11px] font-semibold text-amber-950 flex items-center gap-0.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="min-h-[30px] px-2.5 py-0.5 rounded-lg border border-white/30 bg-white/15 hover:bg-white/25 text-[11px] font-semibold text-white flex items-center gap-0.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <span>
                   {nickname.trim()
@@ -268,11 +269,11 @@ export const MeView: React.FC<MeViewProps> = ({
                   value={draftNickname}
                   onChange={(e) => setDraftNickname(e.target.value)}
                   placeholder={isRtl ? 'اكتب اسمك أو لقبك...' : 'Enter your display name...'}
-                  className="flex-1 min-h-[36px] px-2.5 rounded-lg bg-white border border-amber-400 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-600"
+                  className="flex-1 min-h-[36px] px-2.5 rounded-lg bg-white border border-teal-300 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
                 />
                 <button
                   type="submit"
-                  className="min-h-[36px] px-3 rounded-lg bg-slate-900 text-white text-xs font-semibold cursor-pointer"
+                  className="min-h-[36px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold cursor-pointer"
                 >
                   {isRtl ? 'حفظ' : 'Save'}
                 </button>
@@ -281,20 +282,20 @@ export const MeView: React.FC<MeViewProps> = ({
 
             {/* Storage / Cloud Progress Gauge */}
             <div className="space-y-1 pt-0.5">
-              <div className="h-1.5 w-full rounded-full bg-amber-950/15 overflow-hidden">
+              <div className="h-1.5 w-full rounded-full bg-white/20 overflow-hidden">
                 <div
-                  className="h-full rounded-full bg-teal-700 transition-all duration-300"
+                  className="h-full rounded-full bg-amber-400 transition-all duration-300"
                   style={{ width: `${Math.max(usedPercent, savedDocs.length > 0 ? 4 : 0)}%` }}
                 />
               </div>
-              <div className="flex items-center justify-between text-[11px] font-medium text-amber-950/85">
+              <div className="flex items-center justify-between text-[11px] font-medium text-slate-100">
                 <button
                   type="button"
                   onClick={onOpenSyncSettings}
-                  className="flex items-center gap-1 hover:text-slate-950 font-semibold cursor-pointer"
+                  className="flex items-center gap-1 hover:text-white font-semibold cursor-pointer"
                 >
                   <span>{isRtl ? 'سحابة Drive' : 'Drive Cloud'}</span>
-                  <PlusCircle className="w-3.5 h-3.5 text-amber-900" />
+                  <PlusCircle className="w-3.5 h-3.5 text-amber-300" />
                 </button>
                 <span className="font-mono-num" dir="ltr">
                   {usedMbFormatted}MB / {quotaMbFormatted}MB
@@ -304,29 +305,29 @@ export const MeView: React.FC<MeViewProps> = ({
           </div>
         </div>
 
-        {/* Golden Feature Banner Card (Clean, Zero Lockout) */}
+        {/* Crisp Pro Feature Banner Card (Clean White + Gold Accent Border) */}
         <button
           type="button"
           onClick={onOpenTools}
-          className="w-full text-start rounded-2xl bg-gradient-to-l from-amber-50/90 via-amber-100/80 to-amber-200/70 border border-amber-400/50 px-4 py-3.5 flex items-center justify-between gap-3 hover:brightness-[0.98] transition-all cursor-pointer"
+          className="relative w-full text-start rounded-2xl bg-white border border-amber-300/90 px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 transition-all cursor-pointer text-slate-900 shadow-sm"
         >
           <div className="space-y-0.5 min-w-0">
             <h3 className="text-sm sm:text-base font-display font-extrabold text-slate-900 truncate">
               {isRtl ? 'الإدريسي سكان برو — مجاني بالكامل' : 'Al-Idrisi Scan Pro — Unlocked'}
             </h3>
-            <p className="text-xs text-amber-950/85 truncate">
+            <p className="text-xs text-slate-600 truncate">
               {isRtl
-                ? '+20 من المميزات الاحترافية مفعّلة بدون قيود أو اشتراك'
-                : '20+ pro scanning, A4 ID layout, OCR & PDF tools unlocked'}
+                ? '+25 أداة احترافية للمسح والتحويل إلى Word و Excel و PDF مفعّلة بالكامل'
+                : '25+ pro scanning, Word, Excel, A4 ID layout & PDF tools unlocked'}
             </p>
           </div>
-          <span className="w-8 h-8 rounded-full bg-white text-amber-800 flex items-center justify-center shadow-sm shrink-0">
+          <span className="w-8 h-8 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center shadow-xs shrink-0">
             <Chevron className="w-4 h-4" />
           </span>
         </button>
 
         {!user && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
+          <div className="relative grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
             <button
               type="button"
               onClick={() => {
@@ -343,7 +344,7 @@ export const MeView: React.FC<MeViewProps> = ({
             <button
               type="button"
               onClick={onStartDemoSync}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-teal-800 hover:bg-teal-700 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
+              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold shadow-sm transition-colors cursor-pointer"
             >
               {isRtl ? 'تفعيل المزامنة التجريبية (Demo Sync)' : 'Enable Demo Sync Mode'}
             </button>

@@ -34,7 +34,7 @@ async function startEmbeddedServer() {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
-      const rawVersion = pkg.version || '1.2.0';
+      const rawVersion = pkg.version || '1.3.0';
       res.json({
         version: `v${rawVersion}`,
         rawVersion,
@@ -43,8 +43,8 @@ async function startEmbeddedServer() {
       });
     } catch {
       res.json({
-        version: 'v1.2.0',
-        rawVersion: '1.2.0',
+        version: 'v1.3.0',
+        rawVersion: '1.3.0',
         appName: 'الإدريسي سكان',
         serverTime: new Date().toISOString(),
       });

@@ -66,6 +66,7 @@ interface EditorViewProps {
   onRotatePage: (id: string) => void;
   onAssignCardRole: (id: string, role: 'front' | 'back') => void;
   onApplyEnhancementsToAll?: (enhancements: EnhancementSettings) => void;
+  onRenameActiveBatch?: (newName: string) => Promise<void>;
   onStartRetakePage?: (id: string) => void;
   onReplacePageFromFile?: (id: string, file: File) => Promise<void>;
   onPrintPages?: () => void;
@@ -89,6 +90,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
   onRotatePage,
   onAssignCardRole,
   onApplyEnhancementsToAll,
+  onRenameActiveBatch,
   onStartRetakePage,
   onReplacePageFromFile,
   onPrintPages,
@@ -109,6 +111,8 @@ export const EditorView: React.FC<EditorViewProps> = ({
   const [renderingLiveCrop, setRenderingLiveCrop] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
+  const [editingBatchName, setEditingBatchName] = useState(false);
+  const [batchNameDraft, setBatchNameDraft] = useState('');
 
   const retouchOverlayRef = useRef<HTMLDivElement | null>(null);
   const liveCropTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -333,14 +337,53 @@ export const EditorView: React.FC<EditorViewProps> = ({
         }}
       />
 
-      {/* Quick Page Title Rename & Desktop Keyboard Shortcut Hint Bar */}
-      <div className="bg-white border border-slate-200 rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+      {/* Quick Page Title & Folder Rename + Desktop Keyboard Shortcut Hint Bar */}
+      <div className="bg-white border border-slate-200/80 rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-xs">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           {activeBatchName && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 text-[11px] font-bold shrink-0">
-              <FolderOpen className="w-3 h-3" />
-              <span className="max-w-[150px] truncate">{activeBatchName}</span>
-            </span>
+            editingBatchName ? (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const trimmed = batchNameDraft.trim();
+                  if (trimmed && trimmed !== activeBatchName && onRenameActiveBatch) {
+                    await onRenameActiveBatch(trimmed);
+                  }
+                  setEditingBatchName(false);
+                }}
+                className="flex items-center gap-1"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={batchNameDraft}
+                  onChange={(e) => setBatchNameDraft(e.target.value)}
+                  onBlur={async () => {
+                    const trimmed = batchNameDraft.trim();
+                    if (trimmed && trimmed !== activeBatchName && onRenameActiveBatch) {
+                      await onRenameActiveBatch(trimmed);
+                    }
+                    setEditingBatchName(false);
+                  }}
+                  className="min-h-[30px] min-w-[170px] px-2 rounded-lg border border-teal-600 text-xs font-bold text-slate-900 focus:outline-none"
+                />
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!onRenameActiveBatch) return;
+                  setBatchNameDraft(activeBatchName);
+                  setEditingBatchName(true);
+                }}
+                title={lang === 'ar' ? 'تغيير اسم المجلد' : 'Rename folder'}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-[11px] font-bold shrink-0 cursor-pointer"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-teal-700" />
+                <span className="max-w-[200px] truncate">{activeBatchName}</span>
+                {onRenameActiveBatch && <Pencil className="w-3 h-3 text-teal-700" />}
+              </button>
+            )
           )}
           {editingTitle ? (
             <form
@@ -400,10 +443,10 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   setShowOriginal(false);
                   onSelectPage(p.id);
                 }}
-                className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-2 shrink-0 transition-colors ${
+                className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-2 shrink-0 transition-colors ${
                   p.id === activePage.id
-                    ? 'border-teal-700 bg-teal-50 text-teal-900'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    ? 'border-teal-700 bg-teal-50 text-teal-950 ring-1 ring-teal-600/25 font-bold'
+                    : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
                 }`}
               >
                 <img
@@ -648,10 +691,10 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => setSubTab(item.id)}
-                  className={`min-h-[48px] px-1.5 py-2 rounded-xl text-[10px] sm:text-xs font-semibold flex flex-col items-center justify-center gap-1 transition-colors ${
+                  className={`min-h-[48px] px-1.5 py-2 rounded-xl text-[10px] sm:text-xs font-bold flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
                     active
-                      ? 'bg-white text-teal-700 shadow-sm border border-slate-200/70'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-teal-700 text-white shadow-sm'
+                      : 'text-slate-700 hover:text-slate-950 hover:bg-white/70'
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />

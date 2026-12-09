@@ -210,12 +210,13 @@ export default function App() {
   const buildDefaultBatchName = useCallback(
     (prefix?: string) => {
       if (prefix && prefix.trim()) return prefix.trim();
-      const time = new Date().toLocaleTimeString(lang === 'ar' ? 'ar-EG' : 'en-US', {
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-      const num = scanBatchesRef.current.length + 1;
-      return lang === 'ar' ? `مجموعة مسح ${num} (${time})` : `Scan Batch ${num} (${time})`;
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const dateStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+      const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+      return lang === 'ar'
+        ? `الإدريسي سكان · ${dateStr} · ${timeStr}`
+        : `Al-Idrisi Scan · ${dateStr} · ${timeStr}`;
     },
     [lang]
   );
@@ -541,12 +542,15 @@ export default function App() {
       const activeThumb =
         pagesRef.current.find((p) => p.id === activePageId)?.processedDataUrl ??
         pagesRef.current[0]?.processedDataUrl;
+      const isXlsx = filename.toLowerCase().endsWith('.xlsx');
       const record: SavedDocumentRecord = {
         id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         name: filename,
-        format: 'csv',
+        format: isXlsx ? 'xlsx' : 'csv',
         category: 'spreadsheet',
-        mimeType: 'text/csv;charset=utf-8;',
+        mimeType: isXlsx
+          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          : 'text/csv;charset=utf-8;',
         blob,
         sizeBytes,
         thumbnailUrl: activeThumb,
@@ -892,7 +896,7 @@ export default function App() {
           }
         }
       } else {
-        // Every newly imported group auto-saves into its own fresh dedicated ScanBatchFolder
+        // Every newly imported/dropped batch auto-creates a timestamped folder named after the app
         flushCurrentBatchToStorage();
         setRetakeTargetPageId(null);
         retakeTargetPageIdRef.current = null;
@@ -915,14 +919,7 @@ export default function App() {
         };
         cardConfigRef.current = resetCfg;
         setCardConfig(resetCfg);
-
-        const firstBase = files[0].name.replace(/\.[^/.]+$/, '').trim();
-        suggestedBatchName =
-          files.length === 1 && firstBase
-            ? firstBase
-            : isRtl
-              ? `مجموعة مستوردة (${files.length} صور)`
-              : `Imported Batch (${files.length})`;
+        suggestedBatchName = buildDefaultBatchName();
       }
 
       setImportProgress({ done: 0, total: files.length });
@@ -975,7 +972,7 @@ export default function App() {
         setImportProgress(null);
       }
     },
-    [flushCurrentBatchToStorage, handleAddImage, isRtl, openWorkspace, showNotice]
+    [buildDefaultBatchName, flushCurrentBatchToStorage, handleAddImage, isRtl, openWorkspace, showNotice]
   );
 
   const handleConfigurePinLock = useCallback(() => {
@@ -1413,20 +1410,12 @@ export default function App() {
         case 'extract-text':
         case 'translate':
           setOcrOutputMode('word');
-          if (!targetPage) {
-            askCaptureFirst();
-          } else {
-            openWorkspace('ocr');
-          }
+          openWorkspace('ocr');
           break;
 
         case 'to-excel':
           setOcrOutputMode('excel');
-          if (!targetPage) {
-            askCaptureFirst();
-          } else {
-            openWorkspace('ocr');
-          }
+          openWorkspace('ocr');
           break;
 
         case 'to-ppt':
@@ -1498,8 +1487,11 @@ export default function App() {
           break;
 
         case 'reorder-pages':
-          setCaptureMode('batch');
-          openWorkspace('capture');
+          if (currentPages.length > 0) {
+            openWorkspace('batch-review');
+          } else {
+            handleStartNewScanBatch('batch');
+          }
           break;
 
         case 'erase-marks':
@@ -1887,10 +1879,10 @@ export default function App() {
           await handleImportPhotosFromHomeOrTools(e.dataTransfer.files);
         }
       }}
-      className="min-h-screen flex flex-col bg-slate-50 text-slate-900 relative"
+      className="min-h-screen flex flex-col bg-[#F3F6F8] bg-[radial-gradient(ellipse_at_top,_rgba(15,118,110,0.08),_transparent_52%)] text-slate-900 relative"
     >
       {isDragOver && (
-        <div className="fixed inset-0 z-50 bg-teal-950/70 backdrop-blur-xs border-4 border-dashed border-teal-400 flex flex-col items-center justify-center p-6 text-white pointer-events-none">
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs border-4 border-dashed border-teal-400 flex flex-col items-center justify-center p-6 text-white pointer-events-none">
           <p className="text-lg font-extrabold">
             {isRtl
               ? 'أفلت الصور أو ملفات PDF هنا للاستيراد الفوري'
@@ -1899,7 +1891,7 @@ export default function App() {
         </div>
       )}
       {/* Top Bar: 3-Zone Contract */}
-      <header className="sticky top-0 z-30 h-12 lg:h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-3 lg:gap-6 no-print">
+      <header className="sticky top-0 z-30 h-13 lg:h-15 bg-white/95 backdrop-blur-xl border-b border-slate-200 shadow-[0_1px_12px_-4px_rgba(11,37,60,0.08)] px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-3 lg:gap-6 no-print">
         {/* Zone 1: Back Button (in Sub-Workspaces) + Brand Wordmark */}
         <div className="flex items-center gap-2 shrink-0">
           {isSubWorkspace && (
@@ -1907,7 +1899,7 @@ export default function App() {
               type="button"
               onClick={() => openWorkspace(lastMainTab)}
               aria-label={isRtl ? 'رجوع' : 'Back'}
-              className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 flex items-center justify-center transition-colors cursor-pointer"
+              className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 flex items-center justify-center transition-colors cursor-pointer"
             >
               {isRtl ? <ArrowRight className="w-4 h-4" /> : <ArrowLeft className="w-4 h-4" />}
             </button>
@@ -1922,7 +1914,7 @@ export default function App() {
         </div>
 
         {/* Zone 2: Desktop Single-Line Primary Navigation + Scan CTA */}
-        <nav className="hidden lg:flex items-center gap-5">
+        <nav className="hidden lg:flex items-center gap-4">
           {mainNavItems.map((item) => {
             const Icon = item.icon;
             const active = currentHighlightedTab === item.id;
@@ -1931,10 +1923,10 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => openWorkspace(item.id)}
-                className={`min-h-[40px] px-2 text-sm font-semibold whitespace-nowrap shrink-0 flex items-center gap-1.5 border-b-2 transition-colors cursor-pointer ${
+                className={`min-h-[40px] px-3 text-sm whitespace-nowrap shrink-0 flex items-center gap-1.5 border-b-2 rounded-t-xl transition-colors cursor-pointer ${
                   active
-                    ? 'border-teal-700 text-teal-700'
-                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                    ? 'border-teal-700 text-teal-900 bg-teal-50/90 font-bold'
+                    : 'border-transparent text-slate-700 hover:text-slate-950 hover:bg-slate-50 font-semibold'
                 }`}
               >
                 <Icon className="w-4 h-4" />
@@ -2261,6 +2253,21 @@ export default function App() {
             onMovePage={handleMovePage}
             onReorderPage={handleReorderPage}
             onApplyFilterToAll={handleApplyFilterToAll}
+            onApplyEnhancementsToAll={handleApplyEnhancementsToAll}
+            onRenameActiveBatch={
+              activeBatchId
+                ? (newName) => handleRenameScanBatch(activeBatchId, newName)
+                : undefined
+            }
+            onSaveBatchToArchive={() => {
+              flushCurrentBatchToStorage();
+              showNotice(
+                isRtl
+                  ? 'تم حفظ المجموعة في مجلدها داخل تبويب الملفات'
+                  : 'Folder saved inside Files archive'
+              );
+              openWorkspace('files');
+            }}
             onStartRetakePage={(pageId) => handleStartRetakePage(pageId)}
             onReplacePageFromFile={handleReplacePageFromFile}
             onPrintBatch={() => triggerPrint('pages')}
@@ -2270,6 +2277,12 @@ export default function App() {
                 openWorkspace('export');
               } else if (target === 'card-a4') {
                 openWorkspace('card-a4');
+              } else if (target === 'word') {
+                setOcrOutputMode('word');
+                openWorkspace('ocr');
+              } else if (target === 'excel') {
+                setOcrOutputMode('excel');
+                openWorkspace('ocr');
               } else {
                 setEditorSubTabIntent('clean');
                 openWorkspace('edit');
@@ -2297,6 +2310,11 @@ export default function App() {
             onRotatePage={handleRotatePage}
             onAssignCardRole={handleAssignCardRole}
             onApplyEnhancementsToAll={handleApplyEnhancementsToAll}
+            onRenameActiveBatch={
+              activeBatchId
+                ? (newName) => handleRenameScanBatch(activeBatchId, newName)
+                : undefined
+            }
             onStartRetakePage={(pageId) => handleStartRetakePage(pageId)}
             onReplacePageFromFile={handleReplacePageFromFile}
             onPrintPages={() => triggerPrint('pages')}
@@ -2354,6 +2372,10 @@ export default function App() {
             requestedOutputMode={ocrOutputMode}
             onSelectPage={setActivePageId}
             onUpdatePageOcr={handleUpdatePageOcr}
+            onImportPhotos={handleImportPhotosFromHomeOrTools}
+            onOpenBatchReview={
+              pages.length > 0 ? () => openWorkspace('batch-review') : undefined
+            }
             onSaveWordDocument={handleSaveWordDocument}
             onSaveCsvDocument={handleSaveCsvDocument}
             onOpenSyncView={() => openWorkspace('sync-settings')}
@@ -2407,15 +2429,15 @@ export default function App() {
           type="button"
           onClick={() => handleStartNewScanBatch('single')}
           aria-label={isRtl ? 'التقاط بالكاميرا' : 'Open Camera Scanner'}
-          className="fixed bottom-20 end-5 z-40 lg:hidden w-14 h-14 rounded-full bg-teal-600 hover:bg-teal-500 active:scale-95 text-white shadow-lg shadow-teal-900/25 flex items-center justify-center transition-transform cursor-pointer no-print"
+          className="fixed bottom-20 end-5 z-40 lg:hidden w-14 h-14 rounded-full bg-gradient-to-br from-teal-600 to-teal-800 hover:brightness-110 active:scale-95 text-white shadow-xl shadow-teal-950/30 ring-2 ring-white/80 flex items-center justify-center transition-transform cursor-pointer no-print"
         >
           <Camera className="w-6 h-6" />
         </button>
       )}
 
       {/* Mobile Bottom Tab Navigation (4 Primary Tabs: Home, Files, Tools, Me) */}
-      <nav className="fixed bottom-0 inset-x-0 z-40 lg:hidden bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe no-print">
-        <div className="grid grid-cols-4 h-14 items-center">
+      <nav className="fixed bottom-0 inset-x-0 z-40 lg:hidden bg-white/95 backdrop-blur-xl border-t border-slate-200 shadow-[0_-4px_20px_-6px_rgba(11,37,60,0.08)] pb-safe no-print">
+        <div className="grid grid-cols-4 h-15 items-center px-2 gap-1">
           {mainNavItems.map((item) => {
             const Icon = item.icon;
             const active = currentHighlightedTab === item.id;
@@ -2424,12 +2446,14 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => openWorkspace(item.id)}
-                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 px-1 transition-colors ${
-                  active ? 'text-teal-700' : 'text-slate-500 hover:text-slate-800'
+                className={`min-h-[44px] rounded-2xl flex flex-col items-center justify-center gap-0.5 px-1 transition-all cursor-pointer ${
+                  active
+                    ? 'text-teal-950 bg-teal-100/85 ring-1 ring-teal-300/70'
+                    : 'text-slate-600 hover:text-slate-950'
                 }`}
               >
                 <Icon className="w-5 h-5 shrink-0" strokeWidth={active ? 2.4 : 1.9} />
-                <span className="text-[10px] font-semibold tracking-tight whitespace-nowrap truncate max-w-full">
+                <span className="text-[10px] font-bold tracking-tight whitespace-nowrap truncate max-w-full">
                   {item.label}
                 </span>
               </button>

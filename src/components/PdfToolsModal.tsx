@@ -201,7 +201,9 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
                 setStatusMsg(null);
               }}
               className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                mode === 'merge' ? 'bg-white text-teal-700 shadow-xs' : 'text-slate-600'
+                mode === 'merge'
+                  ? 'bg-teal-700 text-white shadow-sm'
+                  : 'text-slate-700 hover:text-slate-950'
               }`}
             >
               <Layers className="w-4 h-4" />
@@ -214,7 +216,9 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
                 setStatusMsg(null);
               }}
               className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                mode === 'extract' ? 'bg-white text-teal-700 shadow-xs' : 'text-slate-600'
+                mode === 'extract'
+                  ? 'bg-teal-700 text-white shadow-sm'
+                  : 'text-slate-700 hover:text-slate-950'
               }`}
             >
               <Scissors className="w-4 h-4" />

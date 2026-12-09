@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import { AlignmentType, Document, HeadingLevel, Packer, Paragraph, TextRun } from 'docx';
+import { AlignmentType, Document, HeadingLevel, ImageRun, Packer, Paragraph, TextRun } from 'docx';
 import PptxGenJS from 'pptxgenjs';
 import { CardA4Config, CompressionLevel, ScannedPage } from '../types';
 import { loadImage } from './imageProcessing';
@@ -262,13 +262,30 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function dataUrlToUint8Array(dataUrl: string): { bytes: Uint8Array; type: 'jpg' | 'png' } | null {
+  try {
+    const [header, b64] = dataUrl.split(',');
+    if (!b64) return null;
+    const isPng = /image\/png/i.test(header);
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return { bytes, type: isPng ? 'png' : 'jpg' };
+  } catch {
+    return null;
+  }
+}
+
 export async function buildDocxBlob(
-  sections: { title: string; text: string }[],
+  sections: { title: string; text: string; imageDataUrl?: string }[],
   isRtl: boolean
 ): Promise<{ blob: Blob; sizeBytes: number }> {
   const children: Paragraph[] = [];
 
-  sections.forEach((sec, idx) => {
+  for (let idx = 0; idx < sections.length; idx++) {
+    const sec = sections[idx];
     if (sections.length > 1 || sec.title) {
       children.push(
         new Paragraph({
@@ -288,8 +305,37 @@ export async function buildDocxBlob(
       );
     }
 
+    if (sec.imageDataUrl) {
+      const parsed = dataUrlToUint8Array(sec.imageDataUrl);
+      if (parsed) {
+        try {
+          const img = await loadImage(sec.imageDataUrl);
+          const maxW = 540;
+          const aspect = Math.max(0.25, img.naturalHeight / Math.max(1, img.naturalWidth));
+          const w = maxW;
+          const h = Math.min(720, Math.round(maxW * aspect));
+          children.push(
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              spacing: { before: 80, after: 160 },
+              children: [
+                new ImageRun({
+                  data: parsed.bytes,
+                  transformation: { width: w, height: h },
+                  type: parsed.type,
+                }),
+              ],
+            })
+          );
+        } catch {
+          // ignore image embed failure and fall back to text
+        }
+      }
+    }
+
     const lines = sec.text.split(/\r?\n/);
     for (const line of lines) {
+      if (!line.trim() && sec.imageDataUrl && !sec.text.trim()) continue;
       const hasArabic = /[\u0600-\u06FF]/.test(line);
       const lineRtl = hasArabic || (isRtl && line.trim().length > 0);
       children.push(
@@ -307,7 +353,7 @@ export async function buildDocxBlob(
         })
       );
     }
-  });
+  }
 
   const doc = new Document({
     sections: [

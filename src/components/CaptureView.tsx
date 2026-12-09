@@ -271,9 +271,9 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
   };
 
   const routeAfterAdding = useCallback(
-    (addedId: string, countAdded = 1) => {
+    (addedId: string, countAdded = 1, fromUpload = false) => {
       if (captureMode === 'id-card') {
-        if (countAdded >= 2) {
+        if (countAdded >= 2 || fromUpload) {
           onNavigateBatchReview(addedId, true);
         } else {
           showToast(t.capturedToast);
@@ -287,7 +287,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
         return;
       }
 
-      if (countAdded > 1) {
+      if (fromUpload || countAdded > 1) {
         onNavigateBatchReview(addedId, false);
         return;
       }
@@ -536,7 +536,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
         if (wasRetake) {
           onRetakeCompleted?.();
         } else {
-          routeAfterAdding(firstAddedId, Math.max(1, totalAddedCount));
+          routeAfterAdding(firstAddedId, Math.max(1, totalAddedCount), true);
         }
       }
     } finally {
@@ -597,7 +597,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
       case 'to-word':
         return isRtl ? 'التصوير والتحويل المباشر إلى Word' : 'Scan directly to Word (.docx)';
       case 'to-excel':
-        return isRtl ? 'استخراج الجداول إلى Excel (.csv)' : 'Extract Tables to Excel (.csv)';
+        return isRtl ? 'استخراج الجداول إلى Excel (.xlsx)' : 'Extract Tables to Excel (.xlsx)';
       case 'signature':
         return isRtl ? 'التقاط المستند لإضافة توقيعك' : 'Capture document to sign';
       case 'timestamp':
@@ -1085,12 +1085,12 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                     if (item.id === 'id-card') setIdSideStep('front');
                   }}
                   className={`flex flex-col items-center gap-1 py-1.5 px-1 shrink-0 transition-colors cursor-pointer ${
-                    active ? 'text-teal-400' : 'text-slate-300 hover:text-white'
+                    active ? 'text-amber-300 font-bold' : 'text-slate-200 hover:text-white'
                   }`}
                 >
                   <span
                     className={`w-5 h-0.5 rounded-full transition-opacity ${
-                      active ? 'bg-teal-400 opacity-100' : 'opacity-0'
+                      active ? 'bg-amber-300 opacity-100' : 'opacity-0'
                     }`}
                   />
                   <span className="text-xs sm:text-sm font-semibold whitespace-nowrap">

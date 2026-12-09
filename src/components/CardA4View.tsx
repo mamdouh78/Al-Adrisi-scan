@@ -303,10 +303,10 @@ export const CardA4View: React.FC<CardA4ViewProps> = ({
             <button
               type="button"
               onClick={() => applyPresetLayout('vertical')}
-              className={`min-h-[42px] px-2 py-1.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+              className={`min-h-[42px] px-2 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                 config.layout === 'vertical'
-                  ? 'bg-white text-teal-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-teal-700 text-white shadow-sm'
+                  : 'text-slate-700 hover:text-slate-950'
               }`}
             >
               <ArrowDownToLine className="w-3.5 h-3.5" />
@@ -315,10 +315,10 @@ export const CardA4View: React.FC<CardA4ViewProps> = ({
             <button
               type="button"
               onClick={() => applyPresetLayout('horizontal')}
-              className={`min-h-[42px] px-2 py-1.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+              className={`min-h-[42px] px-2 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                 config.layout === 'horizontal'
-                  ? 'bg-white text-teal-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-teal-700 text-white shadow-sm'
+                  : 'text-slate-700 hover:text-slate-950'
               }`}
             >
               <ArrowLeftRight className="w-3.5 h-3.5" />
@@ -327,10 +327,10 @@ export const CardA4View: React.FC<CardA4ViewProps> = ({
             <button
               type="button"
               onClick={() => applyPresetLayout('custom')}
-              className={`min-h-[42px] px-2 py-1.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+              className={`min-h-[42px] px-2 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                 config.layout === 'custom'
-                  ? 'bg-white text-teal-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-teal-700 text-white shadow-sm'
+                  : 'text-slate-700 hover:text-slate-950'
               }`}
             >
               <Move className="w-3.5 h-3.5" />

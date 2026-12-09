@@ -2,16 +2,44 @@
 
 @layer base {
   :root {
-    --font-display: 'Cairo', 'IBM Plex Sans Arabic', system-ui, sans-serif;
-    --font-body: 'IBM Plex Sans Arabic', system-ui, -apple-system, sans-serif;
+    --font-display: 'Cairo', 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-body: 'Readex Pro', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+    --brand-navy: #0b253c;
+    --brand-teal: #0f766e;
+    --brand-amber: #d97706;
   }
 
   html,
   body {
     font-family: var(--font-body);
+    background-color: #f3f6f8;
+    color: #0f172a;
+    accent-color: #0f766e;
     overscroll-behavior-y: contain;
     -webkit-tap-highlight-color: transparent;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background-color: #0f766e;
+    color: #ffffff;
+  }
+
+  .hero-dark-surface ::selection,
+  .bg-slate-950 ::selection,
+  .bg-slate-900 ::selection {
+    background-color: #fbbf24;
+    color: #0b253c;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #0f766e;
+    outline-offset: 2px;
   }
 
   h1,
@@ -19,6 +47,7 @@
   h3,
   .font-display {
     font-family: var(--font-display);
+    letter-spacing: -0.01em;
   }
 
   .font-mono-num {

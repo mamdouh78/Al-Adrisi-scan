@@ -111,7 +111,7 @@ export interface CardA4Config {
 
 export type CompressionLevel = 'high' | 'medium' | 'print';
 
-export type SavedFileFormat = 'pdf' | 'docx' | 'csv';
+export type SavedFileFormat = 'pdf' | 'docx' | 'csv' | 'xlsx';
 
 export type SyncStatus = 'local' | 'queued' | 'syncing' | 'synced' | 'error';
 

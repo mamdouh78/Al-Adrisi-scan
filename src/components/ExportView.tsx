@@ -197,10 +197,10 @@ export const ExportView: React.FC<ExportViewProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeSource('pages')}
-                className={`min-h-[44px] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                className={`min-h-[44px] px-3 py-2 rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                   source === 'pages'
-                    ? 'bg-white text-teal-700 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-teal-700 text-white shadow-sm'
+                    : 'text-slate-700 hover:text-slate-950'
                 }`}
               >
                 <FileText className="w-4 h-4" />
@@ -211,10 +211,10 @@ export const ExportView: React.FC<ExportViewProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeSource('card-a4')}
-                className={`min-h-[44px] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                className={`min-h-[44px] px-3 py-2 rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                   source === 'card-a4'
-                    ? 'bg-white text-teal-700 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-teal-700 text-white shadow-sm'
+                    : 'text-slate-700 hover:text-slate-950'
                 }`}
               >
                 <CreditCard className="w-4 h-4" />
@@ -247,9 +247,9 @@ export const ExportView: React.FC<ExportViewProps> = ({
                   key={lvl.id}
                   type="button"
                   onClick={() => setCompression(lvl.id)}
-                  className={`p-3.5 rounded-xl border text-start transition-colors flex flex-col gap-1 ${
+                  className={`p-3.5 rounded-xl border text-start transition-colors flex flex-col gap-1 cursor-pointer ${
                     active
-                      ? 'border-teal-700 bg-teal-50/50'
+                      ? 'border-teal-700 bg-teal-50/80 ring-2 ring-teal-600/20'
                       : 'border-slate-200 hover:border-slate-300 bg-white'
                   }`}
                 >
@@ -410,10 +410,10 @@ export const ExportView: React.FC<ExportViewProps> = ({
             <button
               type="button"
               onClick={() => setRecompressTargetLevel('high')}
-              className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold transition-colors ${
+              className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                 recompressTargetLevel === 'high'
-                  ? 'bg-white text-teal-700 shadow-sm'
-                  : 'text-slate-600'
+                  ? 'bg-teal-700 text-white shadow-sm'
+                  : 'text-slate-700 hover:text-slate-950'
               }`}
             >
               {t.levelHighTitle.split('(')[0].trim()}
@@ -421,10 +421,10 @@ export const ExportView: React.FC<ExportViewProps> = ({
             <button
               type="button"
               onClick={() => setRecompressTargetLevel('medium')}
-              className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold transition-colors ${
+              className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                 recompressTargetLevel === 'medium'
-                  ? 'bg-white text-teal-700 shadow-sm'
-                  : 'text-slate-600'
+                  ? 'bg-teal-700 text-white shadow-sm'
+                  : 'text-slate-700 hover:text-slate-950'
               }`}
             >
               {t.levelMedTitle.split('(')[0].trim()}
