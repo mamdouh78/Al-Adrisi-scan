@@ -33,7 +33,7 @@ jobs:
 
       - name: Install Node dependencies
         run: |
-          rm -f bun.lock package-lock.json
+          node -e "const fs = require('fs'); ['bun.lock', 'package-lock.json'].forEach(f => { if(fs.existsSync(f)) fs.unlinkSync(f); });"
           npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Build web assets (dist)
