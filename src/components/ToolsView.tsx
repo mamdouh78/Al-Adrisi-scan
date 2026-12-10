@@ -30,7 +30,8 @@ export type ToolActionId =
   | 'whiteboard'
   | 'timestamp-stamp'
   | 'qr-scan'
-  | 'print-doc';
+  | 'print-doc'
+  | 'scan-device';
 
 interface ToolsViewProps {
   lang: Language;
@@ -71,6 +72,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       items: [
         { id: 'import-photos', label: isRtl ? 'استيراد صور' : 'Import Photos', keywords: 'import photos gallery معرض صور' },
         { id: 'import-files', label: isRtl ? 'استيراد ملفات' : 'Import Files', keywords: 'import files pdf ملفات' },
+        { id: 'scan-device', label: isRtl ? 'ماسح ضوئي خارجي (TWAIN/WIA)' : 'Connect Physical Scanner', keywords: 'scanner twain wia مسح ضوئي خارجي طابعة' },
       ],
     },
     {

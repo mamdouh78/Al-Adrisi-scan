@@ -471,10 +471,20 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
           <p className="text-xs text-slate-500 mt-1 leading-relaxed">
             {outputMode === 'excel'
               ? isRtl
-                ? 'يستخرج الجداول والأرقام تلقائياً إلى ملف Excel حقيقي (.xlsx) جاهز للفتح والتعديل.'
-                : 'Automatically extracts tables & rows into a native Excel (.xlsx) workbook ready to edit.'
-              : t.subtitle}
+                ? 'يستخرج الجداول والفواتير والأرقام بدقة عالية إلى ملف Excel حقيقي (.xlsx) مع دعم اللغة العربية واتجاه الجداول.'
+                : 'Automatically extracts tables, invoices & rows into a native Excel (.xlsx) workbook with full Arabic & tabular support.'
+              : isRtl
+                ? 'استخراج النصوص العربية والإنجليزية بدقة فائقة من الصور والمستندات وتنسيقها لملفات Word (.docx).'
+                : 'High-precision OCR extraction for Arabic and English documents formatted for Word (.docx).'}
           </p>
+          <div className="mt-2.5 px-3 py-2 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 text-[11px] font-medium flex items-center gap-1.5">
+            <ScanText className="w-4 h-4 text-teal-700 shrink-0" />
+            <span>
+              {isRtl
+                ? 'محرك ذكاء اصطناعي متطور لقراءة النصوص وضبط الاتجاه والتنسيق تلقائياً'
+                : 'Advanced AI OCR engine automatically aligns text direction, tables & formatting.'}
+            </span>
+          </div>
         </div>
 
         {pages.length > 0 ? (

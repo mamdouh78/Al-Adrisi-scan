@@ -93,6 +93,75 @@
   border-radius: 9999px;
 }
 
+/* Alive / Dynamic Micro-Interactions for icons & action buttons */
+@keyframes iconGentleBreath {
+  0%, 100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-2px) scale(1.025);
+  }
+}
+
+@keyframes pulseRing {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.75;
+  }
+  50% {
+    transform: scale(1.2);
+    opacity: 0.25;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+
+@keyframes gleamSweep {
+  0% {
+    transform: translateX(-120%) rotate(25deg);
+  }
+  100% {
+    transform: translateX(120%) rotate(25deg);
+  }
+}
+
+.animate-icon-breath {
+  animation: iconGentleBreath 4.5s ease-in-out infinite;
+}
+
+.animate-pulse-ring {
+  animation: pulseRing 2.6s cubic-bezier(0.2, 0, 0.4, 1) infinite;
+}
+
+.icon-gleam {
+  position: relative;
+  overflow: hidden;
+}
+
+.icon-gleam::after {
+  content: '';
+  position: absolute;
+  top: -50%;
+  left: -50%;
+  width: 200%;
+  height: 200%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.45) 50%,
+    transparent 100%
+  );
+  transform: translateX(-120%) rotate(25deg);
+  transition: transform 0.6s ease;
+  pointer-events: none;
+}
+
+.group:hover .icon-gleam::after {
+  transform: translateX(120%) rotate(25deg);
+}
+
 @media print {
   @page {
     size: A4 portrait;

@@ -37,13 +37,22 @@ export class ErrorBoundary extends React.Component<
             <p className="text-xs text-slate-600 leading-relaxed">
               تم الحفاظ على جميع ملفاتك المحلية. يمكنك إعادة تحميل التطبيق للمتابعة.
             </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="min-h-[42px] px-5 py-2 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-bold cursor-pointer"
-            >
-              إعادة تحميل التطبيق
-            </button>
+            <div className="flex items-center justify-center gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => this.setState({ hasError: false, message: '' })}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-bold cursor-pointer transition-colors"
+              >
+                إعادة المحاولة
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold cursor-pointer transition-colors"
+              >
+                إعادة تحميل الصفحة
+              </button>
+            </div>
           </div>
         </div>
       );

@@ -31,7 +31,8 @@ export type VisualToolIconId =
   | 'smart-scan'
   | 'sample-doc'
   | 'all-tools'
-  | 'new-folder';
+  | 'new-folder'
+  | 'scan-device';
 
 interface ToolIconProps {
   id: VisualToolIconId;
@@ -70,15 +71,19 @@ const CONTAINER_THEMES: Record<VisualToolIconId, string> = {
   'sample-doc': 'bg-amber-50 border-amber-200/70',
   'all-tools': 'bg-slate-100 border-slate-200/90',
   'new-folder': 'bg-sky-50 border-sky-200/70',
+  'scan-device': 'bg-teal-50 border-teal-200/70',
 };
 
 export const ToolIcon: React.FC<ToolIconProps> = ({ id, size = 'md' }) => {
   const boxClass =
     size === 'sm'
-      ? 'w-11 h-11 rounded-xl border flex items-center justify-center shrink-0'
-      : 'w-13 h-13 sm:w-14 sm:h-14 rounded-2xl border shadow-xs flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:shadow-sm group-active:scale-95';
+      ? 'w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 icon-gleam transition-all duration-300 group-hover:-translate-y-1 group-hover:scale-105 group-hover:shadow-sm group-active:scale-95'
+      : 'w-13 h-13 sm:w-14 sm:h-14 rounded-2xl border shadow-xs flex items-center justify-center shrink-0 icon-gleam transition-all duration-300 ease-out group-hover:-translate-y-1.5 group-hover:scale-105 group-hover:shadow-md group-active:scale-90';
 
-  const svgClass = size === 'sm' ? 'w-7 h-7' : 'w-8 h-8 sm:w-9 sm:h-9';
+  const svgClass =
+    size === 'sm'
+      ? 'w-7 h-7 transition-transform duration-300 ease-out group-hover:scale-110'
+      : 'w-8 h-8 sm:w-9 sm:h-9 transition-transform duration-300 ease-out group-hover:scale-110 group-hover:rotate-1';
 
   return (
     <div className={`${boxClass} ${CONTAINER_THEMES[id]}`}>
@@ -533,6 +538,17 @@ function renderIconArtwork(id: VisualToolIconId): React.ReactNode {
           />
           <circle cx="34" cy="33" r="7" fill="#0284C7" stroke="#ffffff" strokeWidth="2" />
           <path d="M34 30v6M31 33h6" stroke="#ffffff" strokeWidth="2.2" strokeLinecap="round" />
+        </>
+      );
+
+    case 'scan-device':
+      return (
+        <>
+          <rect x="7" y="10" width="34" height="20" rx="3" fill="#ffffff" stroke="#0F766E" strokeWidth="2.2" />
+          <path d="M12 16h12M12 21h8" stroke="#14B8A6" strokeWidth="2" strokeLinecap="round" />
+          <circle cx="33" cy="20" r="3" fill="#F59E0B" />
+          <rect x="11" y="30" width="26" height="8" rx="2" fill="#0F766E" />
+          <path d="M18 6l12 4" stroke="#0F766E" strokeWidth="2" strokeLinecap="round" />
         </>
       );
   }

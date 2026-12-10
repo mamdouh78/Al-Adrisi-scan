@@ -237,7 +237,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       />
 
       {/* Chic Hero Command Card (Midnight Navy -> Deep Jade with Warm Amber Glow) */}
-      <section className="hero-dark-surface relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0B253C] via-[#0E4D5D] to-[#0F766E] text-white p-4 sm:p-6 shadow-md border border-teal-900/30 mt-1 sm:mt-0">
+      <section className="hero-dark-surface relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0B253C] via-[#0E4D5D] to-[#0F766E] text-white p-4 sm:p-6 shadow-md border border-teal-900/30 mt-2 sm:mt-0">
         <div className="pointer-events-none absolute -top-20 -end-16 w-64 h-64 rounded-full bg-amber-400/15 blur-3xl" />
         <div className="pointer-events-none absolute -bottom-24 -start-12 w-56 h-56 rounded-full bg-teal-300/15 blur-3xl" />
         <div className="relative flex flex-col gap-3.5">
@@ -264,17 +264,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <button
               type="button"
               onClick={onOpenCapture}
-              className="min-h-[46px] px-3.5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
+              className="min-h-[46px] px-3.5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-95 text-slate-950 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition-all duration-300 cursor-pointer group hover:shadow-md"
             >
-              <Camera className="w-4 h-4 shrink-0" />
+              <Camera className="w-4 h-4 shrink-0 transition-transform duration-300 group-hover:scale-125 group-hover:-rotate-12" />
               <span>{isRtl ? 'التقاط مستند' : 'Scan Document'}</span>
             </button>
             <button
               type="button"
               onClick={() => photoInputRef.current?.click()}
-              className="min-h-[46px] px-3.5 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 backdrop-blur-sm transition-colors cursor-pointer"
+              className="min-h-[46px] px-3.5 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 active:scale-95 border border-white/30 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 backdrop-blur-sm transition-all duration-300 cursor-pointer group hover:shadow-md"
             >
-              <ImagePlus className="w-4 h-4 shrink-0" />
+              <ImagePlus className="w-4 h-4 shrink-0 transition-transform duration-300 group-hover:scale-125 group-hover:rotate-6" />
               <span>{isRtl ? 'استيراد صور' : 'Import Photos'}</span>
             </button>
           </div>
@@ -298,19 +298,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
           type="button"
           onClick={onOpenSync}
           aria-label={isRtl ? 'حالة المزامنة السحابية' : 'Cloud Sync Status'}
-          className="min-h-[46px] px-3.5 rounded-2xl bg-white border border-slate-200/90 shadow-xs hover:bg-slate-50 flex items-center gap-2 shrink-0 transition-colors cursor-pointer"
+          className="min-h-[46px] px-3.5 rounded-2xl bg-white border border-slate-200/90 shadow-xs hover:bg-slate-50 flex items-center gap-2 shrink-0 transition-colors cursor-pointer group"
         >
           {googleUser?.picture ? (
             <img
               src={googleUser.picture}
               alt={googleUser.name}
               referrerPolicy="no-referrer"
-              className="w-6 h-6 rounded-full object-cover shrink-0 border border-teal-500"
+              className="w-6 h-6 rounded-full object-cover shrink-0 border border-teal-500 transition-transform duration-300 group-hover:scale-110"
             />
           ) : googleUser && effectiveOnline ? (
-            <Cloud className="w-5 h-5 text-sky-600 shrink-0" />
+            <Cloud className="w-5 h-5 text-sky-600 shrink-0 transition-transform duration-300 group-hover:scale-115" />
           ) : (
-            <CloudOff className="w-5 h-5 text-slate-500 shrink-0" />
+            <CloudOff className="w-5 h-5 text-slate-500 shrink-0 transition-transform duration-300 group-hover:scale-115" />
           )}
           <span className="hidden sm:inline text-xs font-semibold text-slate-700 truncate max-w-[140px]" dir="auto">
             {googleUser
@@ -325,15 +325,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {/* 2x4 Quick Service Icon Grid (Custom Multi-Tone Tool Icons) */}
       <section className="bg-white border border-slate-200/80 rounded-3xl p-4 sm:p-5 shadow-xs">
         <div className="grid grid-cols-4 gap-y-5 gap-x-2 sm:gap-x-4">
-          {quickActions.map((act) => (
+          {quickActions.map((act, idx) => (
             <button
               key={act.id}
               type="button"
               onClick={act.onClick}
-              className="flex flex-col items-center gap-2 group cursor-pointer min-h-[78px] py-1 rounded-2xl hover:bg-slate-50/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+              className="flex flex-col items-center gap-2 group cursor-pointer min-h-[78px] py-1 rounded-2xl hover:bg-slate-50/80 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 active:scale-95"
             >
-              <ToolIcon id={act.iconId} />
-              <span className="text-[11px] sm:text-xs font-semibold text-slate-800 text-center leading-snug line-clamp-2">
+              <div
+                className="animate-icon-breath"
+                style={{ animationDelay: `${(idx % 4) * 0.35}s` }}
+              >
+                <ToolIcon id={act.iconId} />
+              </div>
+              <span className="text-[11px] sm:text-xs font-semibold text-slate-800 text-center leading-snug line-clamp-2 transition-colors duration-200 group-hover:text-teal-700">
                 {act.label}
               </span>
             </button>

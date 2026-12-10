@@ -1671,6 +1671,26 @@ export default function App() {
           openWorkspace('export');
           break;
 
+        case 'scan-device': {
+          const input = document.createElement('input');
+          input.type = 'file';
+          input.accept = 'image/*,application/pdf,.pdf';
+          input.multiple = true;
+          input.onchange = async (e) => {
+            const files = (e.target as HTMLInputElement).files;
+            if (files && files.length > 0) {
+              await handleImportPhotosFromHomeOrTools(files);
+              showNotice(
+                isRtl
+                  ? `تم استيراد ${files.length} صفحة من الماسح الضوئي (Scanner) بنجاح`
+                  : `Successfully imported ${files.length} scanned page(s)`
+              );
+            }
+          };
+          input.click();
+          break;
+        }
+
         case 'merge-pdf':
           setPdfToolsModal('merge');
           break;
@@ -2717,14 +2737,17 @@ export default function App() {
 
       {/* Floating Camera FAB on Home & Files (Mobile Thumb Ergonomics) */}
       {(activeView === 'home' || activeView === 'files') && (
-        <button
-          type="button"
-          onClick={() => handleStartNewScanBatch('single')}
-          aria-label={isRtl ? 'التقاط بالكاميرا' : 'Open Camera Scanner'}
-          className="fixed bottom-20 end-5 z-40 lg:hidden w-14 h-14 rounded-full bg-gradient-to-br from-teal-600 to-teal-800 hover:brightness-110 active:scale-95 text-white shadow-xl shadow-teal-950/30 ring-2 ring-white/80 flex items-center justify-center transition-transform cursor-pointer no-print"
-        >
-          <Camera className="w-6 h-6" />
-        </button>
+        <div className="fixed bottom-20 end-5 z-40 lg:hidden pointer-events-auto no-print">
+          <span className="absolute inset-0 rounded-full bg-teal-400 animate-pulse-ring pointer-events-none" />
+          <button
+            type="button"
+            onClick={() => handleStartNewScanBatch('single')}
+            aria-label={isRtl ? 'التقاط بالكاميرا' : 'Open Camera Scanner'}
+            className="relative w-14 h-14 rounded-full bg-gradient-to-br from-teal-500 via-teal-600 to-teal-800 hover:brightness-115 active:scale-90 text-white shadow-xl shadow-teal-950/35 ring-2 ring-white/90 flex items-center justify-center transition-all duration-300 cursor-pointer group hover:scale-105"
+          >
+            <Camera className="w-6 h-6 transition-transform duration-300 group-hover:scale-115 group-hover:rotate-[-8deg] group-active:scale-95" />
+          </button>
+        </div>
       )}
 
       {/* Mobile Bottom Tab Navigation (4 Primary Tabs: Home, Files, Tools, Me) */}
@@ -2738,14 +2761,21 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => openWorkspace(item.id)}
-                className={`min-h-[44px] rounded-2xl flex flex-col items-center justify-center gap-0.5 px-1 transition-all cursor-pointer ${
+                className={`min-h-[44px] rounded-2xl flex flex-col items-center justify-center gap-0.5 px-1 transition-all duration-200 cursor-pointer group active:scale-95 ${
                   active
-                    ? 'text-teal-950 bg-teal-100/85 ring-1 ring-teal-300/70'
-                    : 'text-slate-600 hover:text-slate-950'
+                    ? 'text-teal-950 bg-teal-100/85 ring-1 ring-teal-300/70 font-black'
+                    : 'text-slate-600 hover:text-slate-950 font-semibold'
                 }`}
               >
-                <Icon className="w-5 h-5 shrink-0" strokeWidth={active ? 2.4 : 1.9} />
-                <span className="text-[10px] font-bold tracking-tight whitespace-nowrap truncate max-w-full">
+                <Icon
+                  className={`w-5 h-5 shrink-0 transition-transform duration-300 ease-out ${
+                    active
+                      ? 'scale-115 -translate-y-0.5'
+                      : 'group-hover:scale-115 group-hover:-translate-y-0.5'
+                  }`}
+                  strokeWidth={active ? 2.4 : 1.9}
+                />
+                <span className="text-[10px] tracking-tight whitespace-nowrap truncate max-w-full">
                   {item.label}
                 </span>
               </button>

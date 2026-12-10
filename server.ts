@@ -64,7 +64,7 @@ async function startServer() {
     try {
       const pkgPath = path.resolve(__dirname, 'package.json');
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
-      const rawVersion = String(pkg.version || '1.4.0').replace(/^v/, '');
+      const rawVersion = String(pkg.version || '1.7.0').replace(/^v/, '');
       res.json({
         version: `v${rawVersion}`,
         rawVersion,
@@ -73,8 +73,8 @@ async function startServer() {
       });
     } catch {
       res.json({
-        version: 'v1.6.0',
-        rawVersion: '1.6.0',
+        version: 'v1.7.0',
+        rawVersion: '1.7.0',
         appName: 'الإدريسي سكان',
         serverTime: new Date().toISOString(),
       });
@@ -118,17 +118,18 @@ async function startServer() {
       const prompt =
         outputFormat === 'csv'
           ? [
-              'Extract any tables, invoices, forms, or key-value rows from this scanned image into clean RFC-4180 CSV.',
+              'Extract all tables, invoices, financial sheets, lists, or structured data rows from this scanned image into clean, structured RFC-4180 CSV format.',
               langInstruction,
-              'Use comma delimiters, wrap fields containing commas or quotes in double quotes, and keep Arabic & English text accurate.',
-              'If the document has plain lines rather than a grid, structure them cleanly into logical CSV columns.',
+              'Ensure each row has consistent columns. If table headers exist, make the first row the header row (e.g., Item, Qty, Price, Total or البيان, الكمية, السعر, الإجمالي).',
+              'Use comma delimiters, wrap text fields containing commas or quotes in double quotes, preserve numbers, currency symbols, and Arabic/English text with 100% precision.',
+              'If the document is a receipt or invoice, extract item names, quantities, unit prices, and totals accurately into columns.',
               'Return ONLY raw CSV rows without markdown code fences or commentary.',
             ].join(' ')
           : [
-              'Extract all readable text accurately from this scanned document or ID card image.',
+              'Extract all readable text accurately from this scanned document, book page, form, or ID card image.',
               langInstruction,
-              'Preserve natural reading order, headings, paragraphs, bullet lists, and key-value lines.',
-              'For Arabic text, ensure accurate spelling, numerals, and right-to-left line structure without reversing words.',
+              'Preserve natural reading order, headings, paragraphs, bullet lists, signature lines, and key-value pairs.',
+              'For Arabic text, ensure accurate spelling, diacritics where present, numerals, and right-to-left line structure without reversing words.',
               'Return ONLY the extracted text cleanly formatted without markdown code fences or extra commentary.',
             ].join(' ');
 
