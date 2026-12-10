@@ -24,6 +24,8 @@ import {
   GoogleUserProfile,
   Language,
   MainTab,
+  PageSnapshot,
+  QuadCorners,
   SavedDocumentRecord,
   ScanBatchFolder,
   ScannedPage,
@@ -32,8 +34,11 @@ import {
 } from './types';
 import { translations } from './i18n/translations';
 import {
+  autoDetectDocumentCorners,
+  buildSmartAutoEnhancements,
   DEFAULT_CORNERS,
   DEFAULT_ENHANCEMENTS,
+  detectDocumentProfile,
   loadImage,
   processPagePipeline,
 } from './utils/imageProcessing';
@@ -67,13 +72,23 @@ import { loadRafiqQuranUrl } from './config/appInfo';
 import { useAppUpdaterAndInstall } from './hooks/useAppUpdaterAndInstall';
 import { BrandLogo } from './components/BrandLogo';
 import {
+  auth,
+  saveSyncedDocMetadata,
+  testFirestoreConnection,
+  upsertUserProfile,
+} from './firebase';
+import {
   clearGoogleSession,
   createDemoGoogleProfile,
   DRIVE_FOLDER_NAME,
   ensureDriveAppFolder,
+  formatGoogleAuthError,
+  getInMemoryToken,
   loadSyncSettings,
   saveSyncSettings,
-  signInWithGoogleOAuth,
+  signInWithGoogleFirebase,
+  signOutGoogleSession,
+  subscribeGoogleAuthState,
   uploadDocumentToDrive,
 } from './utils/googleDriveSync';
 import { HomeView } from './components/HomeView';
@@ -132,6 +147,7 @@ export default function App() {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [isSyncingQueue, setIsSyncingQueue] = useState(false);
+  const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const appUpdater = useAppUpdaterAndInstall();
 
@@ -185,6 +201,9 @@ export default function App() {
 
   const processSeqRef = useRef<Record<string, number>>({});
   const processTimerRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const pageHistoryRef = useRef<Record<string, PageSnapshot[]>>({});
+  const lastHistoryGroupRef = useRef<{ pageId: string; key: string; ts: number } | null>(null);
+  const [undoCounts, setUndoCounts] = useState<Record<string, number>>({});
   const t = translations[lang];
   const isRtl = lang === 'ar';
 
@@ -340,6 +359,26 @@ export default function App() {
     };
   }, []);
 
+  // Validate Firestore connectivity and subscribe to Google Auth state
+  useEffect(() => {
+    void testFirestoreConnection();
+    const unsubscribe = subscribeGoogleAuthState(
+      (profile) => {
+        setGoogleUser((prev) => {
+          if (prev?.isDemo) return prev;
+          return profile;
+        });
+        if (auth.currentUser) {
+          void upsertUserProfile(auth.currentUser).catch(() => {});
+        }
+      },
+      () => {
+        setGoogleUser((prev) => (prev?.isDemo ? prev : null));
+      }
+    );
+    return unsubscribe;
+  }, []);
+
   const updateSyncSettings = useCallback((updater: (prev: SyncSettings) => SyncSettings) => {
     setSyncSettings((prev) => {
       const next = updater(prev);
@@ -378,6 +417,9 @@ export default function App() {
         ) {
           folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, user.isDemo);
           updateSyncSettings((prev) => ({ ...prev, driveFolderId: folderId }));
+          if (!user.isDemo && auth.currentUser) {
+            void upsertUserProfile(auth.currentUser, folderId).catch(() => {});
+          }
         }
 
         const result = await uploadDocumentToDrive(markSyncing, folderId, user.isDemo);
@@ -389,8 +431,14 @@ export default function App() {
         };
         await putSavedDocument(syncedDoc);
         setSavedDocs((prev) => prev.map((d) => (d.id === docId ? syncedDoc : d)));
+        if (!user.isDemo && user.uid) {
+          void saveSyncedDocMetadata(user.uid, syncedDoc).catch(() => {});
+        }
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Upload failed';
+        if (msg === 'DRIVE_CONSENT_REQUIRED' || msg === 'SESSION_EXPIRED') {
+          setGoogleUser((prev) => (prev ? { ...prev, driveAuthorized: false } : prev));
+        }
         const errDoc: SavedDocumentRecord = {
           ...markSyncing,
           syncStatus: 'error',
@@ -436,19 +484,35 @@ export default function App() {
 
   const handleSignInGoogle = useCallback(async () => {
     setAuthError(null);
-    if (!syncSettings.googleClientId.trim()) {
-      setAuthError(t.sync.authErrorClientId);
-      return;
-    }
+    setIsSigningInGoogle(true);
     try {
-      const profile = await signInWithGoogleOAuth(syncSettings.googleClientId);
+      const profile = await signInWithGoogleFirebase();
+      let folderId: string | undefined;
+      if (getInMemoryToken()) {
+        folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, false);
+        if (auth.currentUser) {
+          await upsertUserProfile(auth.currentUser, folderId);
+        }
+      }
       setGoogleUser(profile);
-      const folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, false);
-      updateSyncSettings((prev) => ({ ...prev, demoMode: false, driveFolderId: folderId }));
+      updateSyncSettings((prev) => ({
+        ...prev,
+        demoMode: false,
+        ...(folderId ? { driveFolderId: folderId } : {}),
+      }));
+      showNotice(
+        lang === 'ar'
+          ? `مرحباً ${profile.name} — تم تسجيل الدخول بحساب Google بنجاح`
+          : `Welcome ${profile.name} — Google Account connected`
+      );
     } catch (err: unknown) {
-      setAuthError(err instanceof Error ? err.message : 'Google Sign-In failed');
+      const formatted = formatGoogleAuthError(err, lang);
+      setAuthError(formatted);
+      showNotice(formatted);
+    } finally {
+      setIsSigningInGoogle(false);
     }
-  }, [syncSettings.googleClientId, t.sync.authErrorClientId, updateSyncSettings]);
+  }, [lang, showNotice, updateSyncSettings]);
 
   const handleStartDemoSync = useCallback(async () => {
     setAuthError(null);
@@ -460,8 +524,10 @@ export default function App() {
 
   const handleSignOut = useCallback(() => {
     clearGoogleSession();
+    void signOutGoogleSession();
     setGoogleUser(null);
-  }, []);
+    showNotice(lang === 'ar' ? 'تم تسجيل الخروج من حساب Google' : 'Signed out of Google Account');
+  }, [lang, showNotice]);
 
   const persistExportedRecord = useCallback(
     async (record: SavedDocumentRecord): Promise<SavedDocumentRecord> => {
@@ -694,12 +760,39 @@ export default function App() {
         edgeSource = detected.source;
       }
 
+      const cardRole = opts?.cardRole ?? 'none';
+      const detectedProfile = detectDocumentProfile(img, corners, cardRole);
+      const smartEnhancements: EnhancementSettings = {
+        ...buildSmartAutoEnhancements(detectedProfile),
+        ...opts?.defaultEnhancements,
+      };
+      const snapshotCorners: QuadCorners = [
+        { ...corners[0] },
+        { ...corners[1] },
+        { ...corners[2] },
+        { ...corners[3] },
+      ];
+      const pageAutoDefaults = {
+        corners: snapshotCorners,
+        enhancements: { ...smartEnhancements },
+        edgeSource,
+        detectedProfile,
+      };
+
       const replaceId = opts?.replacePageId ?? retakeTargetPageIdRef.current;
       const existingToReplace = replaceId
         ? pagesRef.current.find((p) => p.id === replaceId)
         : undefined;
 
       if (existingToReplace) {
+        delete pageHistoryRef.current[existingToReplace.id];
+        setUndoCounts((prev) => {
+          if (!prev[existingToReplace.id]) return prev;
+          const copy = { ...prev };
+          delete copy[existingToReplace.id];
+          return copy;
+        });
+
         const replacedPage: ScannedPage = {
           ...existingToReplace,
           originalDataUrl: dataUrl,
@@ -710,9 +803,8 @@ export default function App() {
           cropApproved: Boolean(opts?.suggestedCorners),
           rotation: 0,
           strokes: [],
-          enhancements: opts?.defaultEnhancements
-            ? { ...existingToReplace.enhancements, ...opts.defaultEnhancements }
-            : existingToReplace.enhancements,
+          enhancements: smartEnhancements,
+          autoDefaults: pageAutoDefaults,
           processedDataUrl: dataUrl,
           processedWidth: img.naturalWidth,
           processedHeight: img.naturalHeight,
@@ -752,7 +844,6 @@ export default function App() {
       }
 
       const id = `page-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const cardRole = opts?.cardRole ?? 'none';
       const nowStamp = new Date().toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-US', {
         dateStyle: 'medium',
         timeStyle: 'short',
@@ -780,7 +871,8 @@ export default function App() {
         edgeSource,
         cropApproved: Boolean(opts?.suggestedCorners),
         rotation: 0,
-        enhancements: { ...DEFAULT_ENHANCEMENTS, ...opts?.defaultEnhancements },
+        enhancements: smartEnhancements,
+        autoDefaults: pageAutoDefaults,
         strokes: [],
         watermark: opts?.timestampWatermark
           ? {
@@ -1070,28 +1162,167 @@ export default function App() {
     [isRtl]
   );
 
+  const recordPageSnapshot = useCallback((id: string, groupKey?: string) => {
+    const current = pagesRef.current.find((p) => p.id === id);
+    if (!current) return;
+
+    const now = Date.now();
+    if (
+      groupKey &&
+      lastHistoryGroupRef.current &&
+      lastHistoryGroupRef.current.pageId === id &&
+      lastHistoryGroupRef.current.key === groupKey &&
+      now - lastHistoryGroupRef.current.ts < 700
+    ) {
+      lastHistoryGroupRef.current.ts = now;
+      return;
+    }
+
+    const snap: PageSnapshot = {
+      corners: [
+        { ...current.corners[0] },
+        { ...current.corners[1] },
+        { ...current.corners[2] },
+        { ...current.corners[3] },
+      ],
+      rotation: current.rotation,
+      enhancements: { ...current.enhancements },
+      strokes: current.strokes.map((s) => ({
+        ...s,
+        points: s.points.map((pt) => ({ ...pt })),
+      })),
+      watermark: { ...current.watermark },
+      signature: current.signature ? { ...current.signature } : current.signature,
+      edgeSource: current.edgeSource,
+    };
+
+    const existingStack = pageHistoryRef.current[id] ?? [];
+    const nextStack = [...existingStack, snap].slice(-25);
+    pageHistoryRef.current[id] = nextStack;
+    lastHistoryGroupRef.current = groupKey ? { pageId: id, key: groupKey, ts: now } : null;
+    setUndoCounts((prev) => ({ ...prev, [id]: nextStack.length }));
+  }, []);
+
   const handleUpdatePage = useCallback(
-    (id: string, updater: (prev: ScannedPage) => ScannedPage) => {
+    (
+      id: string,
+      updater: (prev: ScannedPage) => ScannedPage,
+      historyOpts?: { skipHistory?: boolean; groupKey?: string }
+    ) => {
       const current = pagesRef.current.find((p) => p.id === id);
       if (!current) return;
+      if (!historyOpts?.skipHistory) {
+        recordPageSnapshot(id, historyOpts?.groupKey);
+      }
       const next = updater(current);
       setPages((prev) => prev.map((p) => (p.id === id ? next : p)));
       scheduleReprocess(next);
     },
-    [scheduleReprocess]
+    [recordPageSnapshot, scheduleReprocess]
+  );
+
+  const handleUndoPage = useCallback(
+    (id: string) => {
+      const stack = pageHistoryRef.current[id];
+      if (!stack || stack.length === 0) return;
+      const snap = stack[stack.length - 1];
+      const nextStack = stack.slice(0, -1);
+      pageHistoryRef.current[id] = nextStack;
+      lastHistoryGroupRef.current = null;
+      setUndoCounts((prev) => ({ ...prev, [id]: nextStack.length }));
+
+      const current = pagesRef.current.find((p) => p.id === id);
+      if (!current) return;
+
+      const restored: ScannedPage = {
+        ...current,
+        corners: snap.corners,
+        rotation: snap.rotation,
+        enhancements: snap.enhancements,
+        strokes: snap.strokes,
+        watermark: snap.watermark,
+        signature: snap.signature,
+        edgeSource: snap.edgeSource,
+      };
+      setPages((prev) => prev.map((p) => (p.id === id ? restored : p)));
+      scheduleReprocess(restored);
+      showNotice(isRtl ? 'تم التراجع عن آخر تعديل' : 'Undid last edit');
+    },
+    [isRtl, scheduleReprocess, showNotice]
+  );
+
+  const handleResetPageToAuto = useCallback(
+    async (id: string) => {
+      const current = pagesRef.current.find((p) => p.id === id);
+      if (!current) return;
+      recordPageSnapshot(id);
+
+      let targetCorners = current.autoDefaults?.corners;
+      let targetEnhancements = current.autoDefaults?.enhancements;
+      let targetEdgeSource = current.autoDefaults?.edgeSource;
+      let targetProfile = current.autoDefaults?.detectedProfile;
+
+      if (!targetCorners || !targetEnhancements) {
+        try {
+          const img = await loadImage(current.originalDataUrl);
+          targetCorners = autoDetectDocumentCorners(img);
+          targetProfile = detectDocumentProfile(img, targetCorners, current.cardRole);
+          targetEnhancements = buildSmartAutoEnhancements(targetProfile);
+          targetEdgeSource = 'local';
+        } catch {
+          targetCorners = DEFAULT_CORNERS;
+          targetEnhancements = DEFAULT_ENHANCEMENTS;
+          targetEdgeSource = 'local';
+        }
+      }
+
+      const clonedCorners: QuadCorners = [
+        { ...targetCorners[0] },
+        { ...targetCorners[1] },
+        { ...targetCorners[2] },
+        { ...targetCorners[3] },
+      ];
+
+      const resetPage: ScannedPage = {
+        ...current,
+        corners: clonedCorners,
+        rotation: 0,
+        enhancements: { ...targetEnhancements },
+        strokes: [],
+        watermark: { ...current.watermark, enabled: false },
+        edgeSource: targetEdgeSource,
+        autoDefaults: {
+          corners: clonedCorners,
+          enhancements: { ...targetEnhancements },
+          edgeSource: targetEdgeSource,
+          detectedProfile: targetProfile,
+        },
+      };
+      setPages((prev) => prev.map((p) => (p.id === id ? resetPage : p)));
+      scheduleReprocess(resetPage);
+      showNotice(isRtl ? 'تمت استعادة الإعداد التلقائي الذكي' : 'Restored smart auto settings');
+    },
+    [isRtl, recordPageSnapshot, scheduleReprocess, showNotice]
   );
 
   const handleRotatePage = useCallback(
-    (id: string) => {
+    (id: string, delta: 90 | -90 = 90) => {
       handleUpdatePage(id, (prev) => ({
         ...prev,
-        rotation: ((prev.rotation + 90) % 360) as 0 | 90 | 180 | 270,
+        rotation: ((((prev.rotation + delta) % 360) + 360) % 360) as 0 | 90 | 180 | 270,
       }));
     },
     [handleUpdatePage]
   );
 
   const handleDeletePage = useCallback((id: string) => {
+    delete pageHistoryRef.current[id];
+    setUndoCounts((prev) => {
+      if (!prev[id]) return prev;
+      const copy = { ...prev };
+      delete copy[id];
+      return copy;
+    });
     setPages((prev) => {
       const remaining = prev.filter((p) => p.id !== id);
       setActivePageId((curr) => (curr === id ? remaining[0]?.id ?? null : curr));
@@ -1786,6 +2017,18 @@ export default function App() {
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey && !isTyping) {
+        if (activeView === 'edit' || activeView === 'batch-review') {
+          const list = pagesRef.current;
+          const curr = list.find((p) => p.id === activePageId) ?? list[0];
+          if (curr) {
+            e.preventDefault();
+            handleUndoPage(curr.id);
+          }
+        }
+        return;
+      }
+
       if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;
 
       if (activeView === 'edit' || activeView === 'batch-review') {
@@ -1793,9 +2036,24 @@ export default function App() {
         const curr = list.find((p) => p.id === activePageId) ?? list[0];
         if (!curr) return;
 
+        const isInteractiveEl =
+          tag === 'button' || tag === 'a' || target?.getAttribute('role') === 'button';
+
         if (e.key.toLowerCase() === 'r') {
           e.preventDefault();
-          handleRotatePage(curr.id);
+          handleRotatePage(curr.id, e.shiftKey ? -90 : 90);
+          return;
+        }
+
+        if (e.key.toLowerCase() === 'c' || (e.key === ' ' && !isInteractiveEl)) {
+          e.preventDefault();
+          window.dispatchEvent(new CustomEvent('idrisi-toggle-compare'));
+          return;
+        }
+
+        if (e.key === 'Enter' && activeView === 'batch-review' && !isInteractiveEl) {
+          e.preventDefault();
+          window.dispatchEvent(new CustomEvent('idrisi-approve-active'));
           return;
         }
 
@@ -1833,6 +2091,7 @@ export default function App() {
     activeView,
     appLocked,
     handleRotatePage,
+    handleUndoPage,
     handleUpdatePage,
     isRtl,
     lastMainTab,
@@ -1960,14 +2219,25 @@ export default function App() {
           <button
             type="button"
             onClick={() => openWorkspace('sync-settings')}
-            className={`min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+            className={`min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer max-w-[160px] ${
               activeView === 'sync-settings'
                 ? 'bg-teal-700 text-white'
                 : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
             }`}
           >
-            <Cloud className="w-4 h-4" />
-            <span className="hidden sm:inline">{t.header.syncBtn}</span>
+            {googleUser?.picture ? (
+              <img
+                src={googleUser.picture}
+                alt={googleUser.name}
+                referrerPolicy="no-referrer"
+                className="w-5 h-5 rounded-full object-cover shrink-0"
+              />
+            ) : (
+              <Cloud className="w-4 h-4 shrink-0" />
+            )}
+            <span className="hidden sm:inline truncate" dir="auto">
+              {googleUser ? googleUser.name : t.header.syncBtn}
+            </span>
           </button>
 
           <button
@@ -2166,6 +2436,7 @@ export default function App() {
             onSyncAllQueued={syncAllQueued}
             onStartDemoSync={handleStartDemoSync}
             onSignInGoogle={handleSignInGoogle}
+            isSigningInGoogle={isSigningInGoogle}
             onOpenCapture={() => handleStartNewScanBatch('single')}
             onOpenQrScanner={() => {
               setCaptureMode('qr');
@@ -2245,9 +2516,13 @@ export default function App() {
             activePageId={activePage?.id ?? null}
             activeBatchName={scanBatches.find((b) => b.id === activeBatchId)?.name ?? null}
             preferCardNext={batchPreferCardNext}
+            canUndo={Boolean(activePage && (undoCounts[activePage.id] ?? 0) > 0)}
             onSelectPage={setActivePageId}
             onUpdatePage={handleUpdatePage}
             onRotatePage={handleRotatePage}
+            onUndoPage={handleUndoPage}
+            onResetPageToAuto={handleResetPageToAuto}
+            onRecordSnapshot={recordPageSnapshot}
             onDeletePage={handleDeletePage}
             onMovePage={handleMovePage}
             onReorderPage={handleReorderPage}
@@ -2298,6 +2573,7 @@ export default function App() {
             pages={pages}
             activePage={activePage}
             activeBatchName={scanBatches.find((b) => b.id === activeBatchId)?.name ?? null}
+            canUndo={Boolean(activePage && (undoCounts[activePage.id] ?? 0) > 0)}
             requestedSubTab={editorSubTabIntent}
             requestedRetouchTool={editorRetouchIntent}
             onClearEditorIntent={() => {
@@ -2307,6 +2583,9 @@ export default function App() {
             onSelectPage={setActivePageId}
             onUpdatePage={handleUpdatePage}
             onRotatePage={handleRotatePage}
+            onUndoPage={handleUndoPage}
+            onResetPageToAuto={handleResetPageToAuto}
+            onRecordSnapshot={recordPageSnapshot}
             onAssignCardRole={handleAssignCardRole}
             onApplyEnhancementsToAll={handleApplyEnhancementsToAll}
             onRenameActiveBatch={
@@ -2318,6 +2597,7 @@ export default function App() {
             onReplacePageFromFile={handleReplacePageFromFile}
             onPrintPages={() => triggerPrint('pages')}
             onGoCapture={() => openWorkspace('capture')}
+            onGoCardA4={() => openWorkspace('card-a4')}
             onGoExport={() => {
               setExportSource('pages');
               openWorkspace('export');
@@ -2392,8 +2672,12 @@ export default function App() {
             isOnline={isOnline}
             savedDocs={savedDocs}
             isSyncingQueue={isSyncingQueue}
+            isSigningInGoogle={isSigningInGoogle}
             authError={authError}
-            onUpdateSettings={updateSyncSettings}
+            onUpdateSettings={(updater) => {
+              setAuthError(null);
+              updateSyncSettings(updater);
+            }}
             onSignInGoogle={handleSignInGoogle}
             onStartDemoSync={handleStartDemoSync}
             onSignOut={handleSignOut}

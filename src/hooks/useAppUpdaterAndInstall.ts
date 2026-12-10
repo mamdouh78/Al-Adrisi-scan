@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
-import { APP_VERSION } from '../config/appInfo';
+import { APP_VERSION, isNewerVersion } from '../config/appInfo';
 import { buildApiUrl, isCapacitorNative } from '../config/apiBase';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -25,6 +25,7 @@ export function useAppUpdaterAndInstall() {
   const [checkState, setCheckState] = useState<UpdateCheckState>('idle');
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
   const [dismissedBanner, setDismissedBanner] = useState(false);
+  const [isApplyingUpdate, setIsApplyingUpdate] = useState(false);
 
   const registrationRef = useRef<ServiceWorkerRegistration | null>(null);
   const updateSwFnRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
@@ -61,17 +62,25 @@ export function useAppUpdaterAndInstall() {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       return null;
     }
-    const versionUrl = buildApiUrl('/api/version');
-    if (nativeApp && versionUrl.startsWith('/')) {
+    const baseVersionUrl = buildApiUrl('/api/version');
+    if (nativeApp && baseVersionUrl.startsWith('/')) {
       return null;
     }
+    const separator = baseVersionUrl.includes('?') ? '&' : '?';
+    const bustUrl = `${baseVersionUrl}${separator}_v=${Date.now()}`;
     try {
-      const res = await fetch(versionUrl, { cache: 'no-store' });
+      const res = await fetch(bustUrl, {
+        cache: 'no-store',
+        headers: {
+          'Cache-Control': 'no-cache',
+        },
+      });
       if (!res.ok) return null;
-      const data = (await res.json()) as { version?: string };
-      if (data?.version) {
-        setServerVersion(data.version);
-        return data.version;
+      const data = (await res.json()) as { version?: string; rawVersion?: string };
+      const resolved = data?.version || (data?.rawVersion ? `v${data.rawVersion}` : null);
+      if (resolved) {
+        setServerVersion(resolved);
+        return resolved;
       }
       return null;
     } catch {
@@ -97,6 +106,10 @@ export function useAppUpdaterAndInstall() {
         onRegisteredSW(_swUrl, r) {
           if (r) {
             registrationRef.current = r;
+            if (r.waiting) {
+              setNeedRefresh(true);
+              setCheckState('update-available');
+            }
           }
         },
       });
@@ -114,14 +127,26 @@ export function useAppUpdaterAndInstall() {
 
     setCheckState('checking');
     try {
-      if (registrationRef.current) {
-        await registrationRef.current.update().catch(() => {});
+      let reg = registrationRef.current;
+      if (!reg && !nativeApp && 'serviceWorker' in navigator) {
+        reg = (await navigator.serviceWorker.getRegistration().catch(() => undefined)) ?? null;
+        if (reg) {
+          registrationRef.current = reg;
+        }
       }
+      if (reg) {
+        await reg.update().catch(() => {});
+      }
+      const swWaiting = Boolean(reg?.waiting);
+      if (swWaiting) {
+        setNeedRefresh(true);
+      }
+
       const remoteVer = await fetchServerVersion();
       setLastCheckedAt(Date.now());
 
-      const hasNewServerVer = Boolean(remoteVer && remoteVer !== APP_VERSION);
-      if (needRefresh || hasNewServerVer) {
+      const hasNewServerVer = isNewerVersion(remoteVer, APP_VERSION);
+      if (needRefresh || swWaiting || hasNewServerVer) {
         setCheckState('update-available');
         setDismissedBanner(false);
       } else {
@@ -130,7 +155,7 @@ export function useAppUpdaterAndInstall() {
     } catch {
       setCheckState('up-to-date');
     }
-  }, [fetchServerVersion, needRefresh]);
+  }, [fetchServerVersion, nativeApp, needRefresh]);
 
   // Check for updates periodically & when app returns to foreground
   useEffect(() => {
@@ -151,20 +176,52 @@ export function useAppUpdaterAndInstall() {
   }, [checkForUpdates, fetchServerVersion]);
 
   const applyUpdate = useCallback(async () => {
+    if (isApplyingUpdate) return;
+    setIsApplyingUpdate(true);
     try {
-      if (updateSwFnRef.current && needRefresh) {
-        await updateSwFnRef.current(true);
-        return;
+      if (!nativeApp && 'serviceWorker' in navigator) {
+        const reg =
+          registrationRef.current ||
+          (await navigator.serviceWorker.getRegistration().catch(() => undefined)) ||
+          null;
+
+        if (reg) {
+          await reg.update().catch(() => {});
+        }
+
+        if (updateSwFnRef.current && (needRefresh || reg?.waiting)) {
+          await Promise.race([
+            updateSwFnRef.current(true),
+            new Promise((resolve) => setTimeout(resolve, 1800)),
+          ]);
+        }
+
+        if (reg?.waiting) {
+          await new Promise<void>((resolve) => {
+            let resolved = false;
+            const finish = () => {
+              if (!resolved) {
+                resolved = true;
+                resolve();
+              }
+            };
+            navigator.serviceWorker.addEventListener('controllerchange', finish, { once: true });
+            reg.waiting?.postMessage({ type: 'SKIP_WAITING' });
+            setTimeout(finish, 1200);
+          });
+        }
       }
+
+      // Clear HTTP/SW caches while keeping IndexedDB & localStorage data intact
       if ('caches' in window) {
         const keys = await caches.keys();
         await Promise.all(keys.map((k) => caches.delete(k)));
       }
     } catch {
-      // fallback to reload
+      // fallback to direct reload
     }
     window.location.reload();
-  }, [needRefresh]);
+  }, [isApplyingUpdate, nativeApp, needRefresh]);
 
   const installApp = useCallback(async () => {
     if (!deferredPrompt) return false;
@@ -179,12 +236,13 @@ export function useAppUpdaterAndInstall() {
   }, [deferredPrompt]);
 
   const updateAvailable =
-    needRefresh || Boolean(serverVersion && serverVersion !== APP_VERSION);
+    needRefresh || isNewerVersion(serverVersion, APP_VERSION);
 
   return {
     currentVersion: APP_VERSION,
     latestVersion: serverVersion || APP_VERSION,
     updateAvailable,
+    isApplyingUpdate,
     offlineReady,
     checkState,
     lastCheckedAt,

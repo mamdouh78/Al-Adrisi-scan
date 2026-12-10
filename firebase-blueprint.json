@@ -1,0 +1,136 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated Google user workspace profile stored under their own UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching document ID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User full display name from Google account.",
+          "maxLength": 160
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email address.",
+          "maxLength": 200
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Google account avatar URL.",
+          "maxLength": 512
+        },
+        "driveFolderId": {
+          "type": "string",
+          "description": "Connected Google Drive folder ID for Al-Idrisi Scan.",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "SyncedDocument": {
+      "title": "SyncedDocument",
+      "description": "Metadata record of an exported PDF, Word, or Excel document synced to the user's Google Drive.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Client document identifier.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the document owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Document file name.",
+          "maxLength": 255
+        },
+        "format": {
+          "type": "string",
+          "description": "Exported file format.",
+          "enum": ["pdf", "docx", "csv", "xlsx"]
+        },
+        "category": {
+          "type": "string",
+          "description": "Document category.",
+          "enum": ["document", "id-card", "spreadsheet", "other"]
+        },
+        "sizeBytes": {
+          "type": "number",
+          "description": "Document size in bytes."
+        },
+        "syncStatus": {
+          "type": "string",
+          "description": "Current cloud sync status.",
+          "enum": ["local", "queued", "syncing", "synced", "error"]
+        },
+        "driveFileId": {
+          "type": "string",
+          "description": "Google Drive file ID.",
+          "maxLength": 180
+        },
+        "driveWebLink": {
+          "type": "string",
+          "description": "Google Drive view URL.",
+          "maxLength": 512
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when record was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "format",
+        "sizeBytes",
+        "syncStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private Google user profile owned strictly by userId."
+    },
+    "/users/{userId}/syncedDocs/{docId}": {
+      "schema": {
+        "$ref": "#/entities/SyncedDocument"
+      },
+      "description": "Private synced document history owned strictly by userId."
+    }
+  }
+}

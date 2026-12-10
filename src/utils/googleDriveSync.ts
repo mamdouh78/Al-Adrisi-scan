@@ -1,3 +1,15 @@
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  User,
+} from 'firebase/auth';
+import {
+  auth,
+  FIREBASE_OAUTH_CLIENT_ID,
+  googleProvider,
+  upsertUserProfile,
+} from '../firebase';
 import { GoogleUserProfile, SavedDocumentRecord, SyncSettings } from '../types';
 
 export const DRIVE_FOLDER_NAME = 'الإدريسي سكان';
@@ -5,7 +17,7 @@ const DRIVE_SCOPE =
   'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email';
 const SETTINGS_KEY = 'al_idrisi_sync_settings_v1';
 
-// In-memory OAuth access token (never persisted in localStorage)
+// In-memory OAuth access token (never persisted in localStorage or sessionStorage)
 let memoryAccessToken: string | null = null;
 let gsiLoadPromise: Promise<void> | null = null;
 
@@ -38,14 +50,25 @@ declare global {
 }
 
 export function loadSyncSettings(): SyncSettings {
+  const envClientId =
+    (typeof import.meta !== 'undefined' &&
+      (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+        ?.VITE_GOOGLE_CLIENT_ID) ||
+    '';
+
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SyncSettings>;
       return {
-        googleClientId: parsed.googleClientId ?? '',
+        googleClientId: (
+          parsed.googleClientId ||
+          envClientId ||
+          FIREBASE_OAUTH_CLIENT_ID ||
+          ''
+        ).trim(),
         autoSync: parsed.autoSync ?? true,
-        demoMode: parsed.demoMode ?? true,
+        demoMode: parsed.demoMode ?? false,
         simulatedOffline: parsed.simulatedOffline ?? false,
         driveFolderId: parsed.driveFolderId,
         driveFolderName: parsed.driveFolderName ?? DRIVE_FOLDER_NAME,
@@ -55,9 +78,9 @@ export function loadSyncSettings(): SyncSettings {
     // ignore storage errors
   }
   return {
-    googleClientId: '',
+    googleClientId: (envClientId || FIREBASE_OAUTH_CLIENT_ID || '').trim(),
     autoSync: true,
-    demoMode: true,
+    demoMode: false,
     simulatedOffline: false,
     driveFolderName: DRIVE_FOLDER_NAME,
   };
@@ -86,27 +109,181 @@ export function clearGoogleSession(): void {
   memoryAccessToken = null;
 }
 
+export async function signOutGoogleSession(): Promise<void> {
+  clearGoogleSession();
+  try {
+    await auth.signOut();
+  } catch {
+    // ignore signOut errors if already signed out
+  }
+}
+
+function mapFirebaseUserToProfile(user: User): GoogleUserProfile {
+  return {
+    uid: user.uid,
+    name: user.displayName || user.email || 'مستخدم Google',
+    email: user.email || '',
+    picture: user.photoURL || undefined,
+    isDemo: false,
+    driveAuthorized: Boolean(memoryAccessToken),
+  };
+}
+
+export function subscribeGoogleAuthState(
+  onSignedIn: (profile: GoogleUserProfile) => void,
+  onSignedOut: () => void
+): () => void {
+  return onAuthStateChanged(auth, (firebaseUser) => {
+    if (firebaseUser) {
+      onSignedIn(mapFirebaseUserToProfile(firebaseUser));
+    } else {
+      memoryAccessToken = null;
+      onSignedOut();
+    }
+  });
+}
+
 function loadGsiScript(): Promise<void> {
   if (window.google?.accounts?.oauth2) return Promise.resolve();
   if (gsiLoadPromise) return gsiLoadPromise;
 
-  gsiLoadPromise = new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = 'https://accounts.google.com/gsi/client';
-    script.async = true;
-    script.defer = true;
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error('Failed to load Google Identity Services script.'));
-    document.head.appendChild(script);
+  gsiLoadPromise = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src^="https://accounts.google.com/gsi/client"]'
+    );
+    const script = existing ?? document.createElement('script');
+
+    let settled = false;
+    const timeoutId = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      gsiLoadPromise = null;
+      reject(new Error('GSI_LOAD_TIMEOUT'));
+    }, 10000);
+
+    const onReady = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
+      resolve();
+    };
+
+    const onFail = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
+      gsiLoadPromise = null;
+      if (!existing && script.parentNode) {
+        script.parentNode.removeChild(script);
+      }
+      reject(new Error('GSI_LOAD_FAILED'));
+    };
+
+    script.addEventListener('load', onReady, { once: true });
+    script.addEventListener('error', onFail, { once: true });
+
+    if (!existing) {
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.defer = true;
+      document.head.appendChild(script);
+    }
   });
 
   return gsiLoadPromise;
 }
 
+export function formatGoogleAuthError(err: unknown, lang: 'ar' | 'en'): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const lower = `${code} ${raw}`.toLowerCase();
+
+  if (lower.includes('auth/popup-blocked') || lower.includes('popup_failed_to_open') || lower.includes('popup_blocked')) {
+    return lang === 'ar'
+      ? 'تم حظر نافذة تسجيل دخول Google. اسمح بالنوافذ المنبثقة (Pop-ups) لهذا الموقع أو افتح التطبيق في نافذة جديدة ثم حاول مجدداً.'
+      : 'Google sign-in popup was blocked. Allow pop-ups for this site or open the app in a new tab and try again.';
+  }
+  if (
+    lower.includes('auth/popup-closed-by-user') ||
+    lower.includes('auth/cancelled-popup-request') ||
+    lower.includes('popup_closed') ||
+    lower.includes('oauth_cancelled')
+  ) {
+    return lang === 'ar'
+      ? 'تم إغلاق نافذة تسجيل دخول Google قبل إتمام الموافقة والتصريح.'
+      : 'The Google sign-in popup was closed before completing authorization.';
+  }
+  if (lower.includes('auth/unauthorized-domain')) {
+    return lang === 'ar'
+      ? 'نطاق الموقع الحالي غير مضاف في Authorized domains بإعدادات Firebase Authentication.'
+      : 'The current domain is not authorized in Firebase Authentication settings.';
+  }
+  if (lower.includes('auth/network-request-failed')) {
+    return lang === 'ar'
+      ? 'تعذّر الاتصال بخوادم Google. تحقق من الإنترنت وحاول مجدداً.'
+      : 'Network error while reaching Google servers. Check your connection and retry.';
+  }
+  if (raw === 'DRIVE_CONSENT_REQUIRED' || raw === 'NOT_AUTHENTICATED' || raw === 'SESSION_EXPIRED') {
+    return lang === 'ar'
+      ? 'انتهت صلاحية تصريح Google Drive المؤقت — اضغط على تسجيل الدخول / تجديد تصريح Google للمتابعة.'
+      : 'Google Drive authorization token expired — click Sign in / Authorize Drive to continue.';
+  }
+  if (raw === 'MISSING_CLIENT_ID') {
+    return lang === 'ar'
+      ? 'أدخل معرّف Google OAuth Client ID صحيح أولاً (أو استخدم وضع المحاكاة التجريبي).'
+      : 'Please enter a valid Google OAuth Client ID first (or use Demo Sync Mode).';
+  }
+  if (raw === 'INVALID_CLIENT_ID_FORMAT') {
+    return lang === 'ar'
+      ? 'صيغة Google Client ID غير صحيحة — يجب أن ينتهي بـ .apps.googleusercontent.com'
+      : 'Invalid Google Client ID format — it should end with .apps.googleusercontent.com';
+  }
+  if (raw === 'GSI_LOAD_TIMEOUT' || raw === 'GSI_LOAD_FAILED' || raw === 'GSI_UNAVAILABLE') {
+    return lang === 'ar'
+      ? 'تعذر تحميل خدمة تسجيل دخول Google. تأكد من الاتصال بالإنترنت وعدم حظر accounts.google.com ثم أعد المحاولة.'
+      : 'Could not load Google Sign-In script. Check your connection and ensure accounts.google.com is not blocked.';
+  }
+  if (lower.includes('access_denied')) {
+    return lang === 'ar'
+      ? 'تم رفض الإذن أو أن حسابك غير مصرح له في إعدادات الموافقة.'
+      : 'Access was denied or the Google consent prompt was rejected.';
+  }
+  if (lower.includes('origin_mismatch') || lower.includes('redirect_uri_mismatch') || lower.includes('invalid_client')) {
+    return lang === 'ar'
+      ? 'تحقق من صحة Client ID ومن إضافة رابط التطبيق الحالي ضمن Authorized JavaScript origins في Google Cloud Console.'
+      : 'Verify the Client ID and ensure the current app origin is added under Authorized JavaScript origins in Google Cloud Console.';
+  }
+  return raw || (lang === 'ar' ? 'تعذّر تسجيل الدخول بحساب Google.' : 'Google Sign-In failed.');
+}
+
+/**
+ * Primary 1-Click Google Sign-In via Firebase Auth Popup:
+ * Opens official Google account chooser & consent screen (including Drive permission),
+ * stores OAuth access token strictly in memory, and saves profile to Firestore under user UID.
+ */
+export async function signInWithGoogleFirebase(): Promise<GoogleUserProfile> {
+  const result = await signInWithPopup(auth, googleProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  memoryAccessToken = credential?.accessToken ?? null;
+
+  await upsertUserProfile(result.user);
+
+  return mapFirebaseUserToProfile(result.user);
+}
+
+/**
+ * Optional direct GSI OAuth client flow when a custom Google OAuth Client ID is explicitly provided.
+ */
 export async function signInWithGoogleOAuth(clientId: string): Promise<GoogleUserProfile> {
   const trimmed = clientId.trim();
   if (!trimmed) {
     throw new Error('MISSING_CLIENT_ID');
+  }
+  if (!trimmed.endsWith('.apps.googleusercontent.com') && !trimmed.includes('googleusercontent.com')) {
+    throw new Error('INVALID_CLIENT_ID_FORMAT');
   }
 
   await loadGsiScript();
@@ -116,18 +293,27 @@ export async function signInWithGoogleOAuth(clientId: string): Promise<GoogleUse
   }
 
   const token = await new Promise<string>((resolve, reject) => {
+    let settled = false;
+    const finishErr = (msg: string) => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(msg));
+    };
+
     const client = oauth2.initTokenClient({
       client_id: trimmed,
       scope: DRIVE_SCOPE,
       callback: (resp) => {
+        if (settled) return;
         if (resp.error || !resp.access_token) {
-          reject(new Error(resp.error_description || resp.error || 'OAUTH_CANCELLED'));
+          finishErr(resp.error_description || resp.error || 'OAUTH_CANCELLED');
           return;
         }
+        settled = true;
         resolve(resp.access_token);
       },
       error_callback: (err) => {
-        reject(new Error(err.message || err.type || 'OAUTH_POPUP_ERROR'));
+        finishErr(err.type || err.message || 'OAUTH_POPUP_ERROR');
       },
     });
     client.requestAccessToken({ prompt: 'consent' });
@@ -135,25 +321,34 @@ export async function signInWithGoogleOAuth(clientId: string): Promise<GoogleUse
 
   memoryAccessToken = token;
 
-  const profileRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  try {
+    const profileRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
 
-  if (!profileRes.ok) {
-    throw new Error('FAILED_PROFILE_FETCH');
+    if (profileRes.ok) {
+      const info = (await profileRes.json()) as {
+        name?: string;
+        email?: string;
+        picture?: string;
+      };
+      return {
+        name: info.name || info.email || 'Google User',
+        email: info.email || '',
+        picture: info.picture,
+        isDemo: false,
+        driveAuthorized: true,
+      };
+    }
+  } catch {
+    // Fallback profile if userinfo endpoint is unreachable while Drive token succeeded
   }
 
-  const info = (await profileRes.json()) as {
-    name?: string;
-    email?: string;
-    picture?: string;
-  };
-
   return {
-    name: info.name || info.email || 'Google User',
-    email: info.email || '',
-    picture: info.picture,
+    name: 'Google Drive User',
+    email: 'Connected via Google Drive',
     isDemo: false,
+    driveAuthorized: true,
   };
 }
 
@@ -162,6 +357,7 @@ export function createDemoGoogleProfile(): GoogleUserProfile {
     name: 'مستخدم الإدريسي (وضع التجربة)',
     email: 'demo.drive@alidrissi-scan.app',
     isDemo: true,
+    driveAuthorized: true,
   };
 }
 
@@ -178,7 +374,7 @@ export async function ensureDriveAppFolder(
   }
 
   if (!memoryAccessToken) {
-    throw new Error('NOT_AUTHENTICATED');
+    throw new Error('DRIVE_CONSENT_REQUIRED');
   }
 
   const query = encodeURIComponent(
@@ -191,6 +387,11 @@ export async function ensureDriveAppFolder(
       headers: { Authorization: `Bearer ${memoryAccessToken}` },
     }
   );
+
+  if (listRes.status === 401) {
+    memoryAccessToken = null;
+    throw new Error('SESSION_EXPIRED');
+  }
 
   if (!listRes.ok) {
     const errText = await listRes.text().catch(() => '');
@@ -214,6 +415,11 @@ export async function ensureDriveAppFolder(
       mimeType: 'application/vnd.google-apps.folder',
     }),
   });
+
+  if (createRes.status === 401) {
+    memoryAccessToken = null;
+    throw new Error('SESSION_EXPIRED');
+  }
 
   if (!createRes.ok) {
     const errText = await createRes.text().catch(() => '');
@@ -242,7 +448,7 @@ export async function uploadDocumentToDrive(
   }
 
   if (!memoryAccessToken) {
-    throw new Error('NOT_AUTHENTICATED');
+    throw new Error('DRIVE_CONSENT_REQUIRED');
   }
 
   const metadata = {
@@ -268,6 +474,11 @@ export async function uploadDocumentToDrive(
       body: form,
     }
   );
+
+  if (uploadRes.status === 401) {
+    memoryAccessToken = null;
+    throw new Error('SESSION_EXPIRED');
+  }
 
   if (!uploadRes.ok) {
     const errText = await uploadRes.text().catch(() => '');

@@ -1,11 +1,6 @@
 import { Point2D, QuadCorners } from '../types';
 import { buildApiUrl } from '../config/apiBase';
-import { autoDetectDocumentCorners } from './imageProcessing';
-
-function clampCoord(val: number): number {
-  if (!Number.isFinite(val)) return 0.5;
-  return Math.max(0.005, Math.min(0.995, val));
-}
+import { detectDocumentCornersLocal, orderCornersClockwise } from './imageProcessing';
 
 function quadArea(pts: QuadCorners): number {
   let area = 0;
@@ -16,28 +11,27 @@ function quadArea(pts: QuadCorners): number {
   return Math.abs(area) * 0.5;
 }
 
-function orderQuadCorners(raw: [Point2D, Point2D, Point2D, Point2D]): QuadCorners {
-  const clamped = raw.map((p) => ({ x: clampCoord(p.x), y: clampCoord(p.y) }));
-  // Sort by sum (TL smallest, BR largest) and diff (TR vs BL)
-  const bySum = [...clamped].sort((a, b) => a.x + a.y - (b.x + b.y));
-  const tl = bySum[0];
-  const br = bySum[3];
-  const remaining = [bySum[1], bySum[2]].sort((a, b) => a.x - a.y - (b.x - b.y));
-  const bl = remaining[0];
-  const tr = remaining[1];
-  return [tl, tr, br, bl];
-}
-
 function isValidDocumentQuad(pts: QuadCorners): boolean {
   const area = quadArea(pts);
-  if (area < 0.04 || area > 0.995) return false;
-  // Ensure top is above bottom and left is left of right
+  if (area < 0.06 || area > 0.992) return false;
   const topWidth = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
   const bottomWidth = Math.hypot(pts[2].x - pts[3].x, pts[2].y - pts[3].y);
   const leftHeight = Math.hypot(pts[3].x - pts[0].x, pts[3].y - pts[0].y);
   const rightHeight = Math.hypot(pts[2].x - pts[1].x, pts[2].y - pts[1].y);
-  if (topWidth < 0.1 || bottomWidth < 0.1 || leftHeight < 0.1 || rightHeight < 0.1) {
+  if (topWidth < 0.12 || bottomWidth < 0.12 || leftHeight < 0.12 || rightHeight < 0.12) {
     return false;
+  }
+  // Check strict convexity + avoid twisted bowties
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % 4];
+    const c = pts[(i + 2) % 4];
+    const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    if (Math.abs(cross) < 1e-5) return false;
+    const s = cross > 0 ? 1 : -1;
+    if (sign === 0) sign = s;
+    else if (sign !== s) return false;
   }
   return true;
 }
@@ -57,23 +51,31 @@ function downscaleForVision(img: HTMLImageElement, maxDim = 960): string | null 
 
 export async function detectDocumentCornersWithAI(
   img: HTMLImageElement,
-  fallbackDataUrl?: string
-): Promise<{ corners: QuadCorners; source: 'ai' | 'local' }> {
-  const localFallback = () => ({
-    corners: autoDetectDocumentCorners(img),
+  fallbackDataUrl?: string,
+  opts?: { preferFastLocal?: boolean }
+): Promise<{ corners: QuadCorners; source: 'ai' | 'local'; isFallback?: boolean }> {
+  const local = detectDocumentCornersLocal(img);
+  const localResult = () => ({
+    corners: local.corners,
     source: 'local' as const,
+    isFallback: local.isFallback,
   });
 
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    return localFallback();
+  if (opts?.preferFastLocal || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return localResult();
+  }
+
+  // If local multi-cue detector found very crisp document borders, avoid unnecessary network delay
+  if (!local.isFallback && local.confidence >= 0.62) {
+    return localResult();
   }
 
   try {
     const payloadImage = downscaleForVision(img) ?? fallbackDataUrl;
-    if (!payloadImage) return localFallback();
+    if (!payloadImage) return localResult();
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8500);
+    const timer = setTimeout(() => controller.abort(), 3200);
 
     const res = await fetch(buildApiUrl('/api/detect-edges'), {
       method: 'POST',
@@ -87,7 +89,7 @@ export async function detectDocumentCornersWithAI(
     clearTimeout(timer);
 
     if (!res.ok) {
-      return localFallback();
+      return localResult();
     }
 
     const data = (await res.json()) as {
@@ -105,10 +107,10 @@ export async function detectDocumentCornersWithAI(
       !data.bottomLeft ||
       data.foundDocument === false
     ) {
-      return localFallback();
+      return localResult();
     }
 
-    const ordered = orderQuadCorners([
+    const ordered = orderCornersClockwise([
       data.topLeft,
       data.topRight,
       data.bottomRight,
@@ -116,11 +118,11 @@ export async function detectDocumentCornersWithAI(
     ]);
 
     if (!isValidDocumentQuad(ordered)) {
-      return localFallback();
+      return localResult();
     }
 
-    return { corners: ordered, source: 'ai' };
+    return { corners: ordered, source: 'ai', isFallback: false };
   } catch {
-    return localFallback();
+    return localResult();
   }
 }

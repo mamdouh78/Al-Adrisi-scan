@@ -58,12 +58,20 @@ interface EditorViewProps {
   pages: ScannedPage[];
   activePage: ScannedPage | null;
   activeBatchName?: string | null;
+  canUndo?: boolean;
   requestedSubTab?: EditorSubTab | null;
   requestedRetouchTool?: 'erase' | 'blur' | null;
   onClearEditorIntent?: () => void;
   onSelectPage: (id: string) => void;
-  onUpdatePage: (id: string, updater: (prev: ScannedPage) => ScannedPage) => void;
-  onRotatePage: (id: string) => void;
+  onUpdatePage: (
+    id: string,
+    updater: (prev: ScannedPage) => ScannedPage,
+    historyOpts?: { skipHistory?: boolean; groupKey?: string }
+  ) => void;
+  onRotatePage: (id: string, delta?: 90 | -90) => void;
+  onUndoPage?: (id: string) => void;
+  onResetPageToAuto?: (id: string) => void | Promise<void>;
+  onRecordSnapshot?: (id: string) => void;
   onAssignCardRole: (id: string, role: 'front' | 'back') => void;
   onApplyEnhancementsToAll?: (enhancements: EnhancementSettings) => void;
   onRenameActiveBatch?: (newName: string) => Promise<void>;
@@ -71,6 +79,7 @@ interface EditorViewProps {
   onReplacePageFromFile?: (id: string, file: File) => Promise<void>;
   onPrintPages?: () => void;
   onGoCapture: () => void;
+  onGoCardA4?: () => void;
   onGoExport: () => void;
   onGoOcr: () => void;
   isProcessing: boolean;
@@ -82,12 +91,16 @@ export const EditorView: React.FC<EditorViewProps> = ({
   pages,
   activePage,
   activeBatchName,
+  canUndo = false,
   requestedSubTab,
   requestedRetouchTool,
   onClearEditorIntent,
   onSelectPage,
   onUpdatePage,
   onRotatePage,
+  onUndoPage,
+  onResetPageToAuto,
+  onRecordSnapshot,
   onAssignCardRole,
   onApplyEnhancementsToAll,
   onRenameActiveBatch,
@@ -95,6 +108,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
   onReplacePageFromFile,
   onPrintPages,
   onGoCapture,
+  onGoCardA4,
   onGoExport,
   onGoOcr,
   isProcessing,
@@ -113,6 +127,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
   const [titleDraft, setTitleDraft] = useState('');
   const [editingBatchName, setEditingBatchName] = useState(false);
   const [batchNameDraft, setBatchNameDraft] = useState('');
+  const [resettingAuto, setResettingAuto] = useState(false);
 
   const retouchOverlayRef = useRef<HTMLDivElement | null>(null);
   const liveCropTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -143,6 +158,27 @@ export const EditorView: React.FC<EditorViewProps> = ({
     }
   }, [activePage?.id]);
 
+  // Sync draftCorners if Undo or Reset to Auto modifies corners externally
+  useEffect(() => {
+    if (!activePage) return;
+    setDraftCorners((curr) => {
+      if (!curr) return activePage.corners;
+      const same = curr.every(
+        (pt, idx) =>
+          Math.abs(pt.x - activePage.corners[idx].x) < 1e-4 &&
+          Math.abs(pt.y - activePage.corners[idx].y) < 1e-4
+      );
+      return same ? curr : activePage.corners;
+    });
+  }, [activePage?.corners]);
+
+  // Listen to global Space / C keyboard toggle for Before/After comparison
+  useEffect(() => {
+    const onToggleCompare = () => setShowOriginal((v) => !v);
+    window.addEventListener('idrisi-toggle-compare', onToggleCompare);
+    return () => window.removeEventListener('idrisi-toggle-compare', onToggleCompare);
+  }, []);
+
   // Live cropped mini-preview when user adjusts borders inside Perspective tab
   useEffect(() => {
     if (subTab !== 'perspective' || !activePage || !draftCorners) return;
@@ -151,10 +187,13 @@ export const EditorView: React.FC<EditorViewProps> = ({
     const seq = ++liveCropSeqRef.current;
     setRenderingLiveCrop(true);
     liveCropTimerRef.current = setTimeout(() => {
-      processPagePipeline({
-        ...activePage,
-        corners: draftCorners,
-      })
+      processPagePipeline(
+        {
+          ...activePage,
+          corners: draftCorners,
+        },
+        760
+      )
         .then((res) => {
           if (liveCropSeqRef.current === seq) {
             setLiveCropPreviewUrl(res.dataUrl);
@@ -165,7 +204,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
             setRenderingLiveCrop(false);
           }
         });
-    }, 90);
+    }, 45);
 
     return () => {
       if (liveCropTimerRef.current) clearTimeout(liveCropTimerRef.current);
@@ -195,19 +234,51 @@ export const EditorView: React.FC<EditorViewProps> = ({
     key: K,
     val: EnhancementSettings[K]
   ) => {
-    onUpdatePage(activePage.id, (prev) => ({
-      ...prev,
-      enhancements: { ...prev.enhancements, [key]: val },
-    }));
+    onUpdatePage(
+      activePage.id,
+      (prev) => ({
+        ...prev,
+        enhancements: { ...prev.enhancements, [key]: val },
+      }),
+      key === 'filter' ? undefined : { groupKey: `slider-${String(key)}` }
+    );
   };
 
   const updateWatermark = <K extends keyof WatermarkSettings>(
     key: K,
     val: WatermarkSettings[K]
   ) => {
+    onUpdatePage(
+      activePage.id,
+      (prev) => ({
+        ...prev,
+        watermark: { ...prev.watermark, [key]: val },
+      }),
+      { groupKey: `wm-${String(key)}` }
+    );
+  };
+
+  const handleResetAuto = async () => {
+    if (resettingAuto) return;
+    if (onResetPageToAuto) {
+      setResettingAuto(true);
+      try {
+        await onResetPageToAuto(activePage.id);
+      } finally {
+        setResettingAuto(false);
+      }
+      return;
+    }
+    const targetCorners = activePage.autoDefaults?.corners ?? DEFAULT_CORNERS;
+    const targetEnhancements = activePage.autoDefaults?.enhancements ?? DEFAULT_ENHANCEMENTS;
+    setDraftCorners(targetCorners);
     onUpdatePage(activePage.id, (prev) => ({
       ...prev,
-      watermark: { ...prev.watermark, [key]: val },
+      corners: targetCorners,
+      enhancements: targetEnhancements,
+      rotation: 0,
+      strokes: [],
+      edgeSource: prev.autoDefaults?.edgeSource ?? prev.edgeSource,
     }));
   };
 
@@ -223,6 +294,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
       setDraftCorners(corners);
       onUpdatePage(activePage.id, (prev) => ({
         ...prev,
+        corners,
         edgeSource: source,
       }));
     } finally {
@@ -424,9 +496,13 @@ export const EditorView: React.FC<EditorViewProps> = ({
           )}
         </div>
         <span className="hidden lg:inline-flex items-center gap-2 text-[11px] text-slate-500 font-mono-num">
+          <span>[1-4] {lang === 'ar' ? 'فلاتر' : 'Filters'}</span>
+          <span>·</span>
+          <span>[Space/C] {lang === 'ar' ? 'مقارنة' : 'Compare'}</span>
+          <span>·</span>
           <span>[R] {lang === 'ar' ? 'تدوير' : 'Rotate'}</span>
           <span>·</span>
-          <span>[1-4] {lang === 'ar' ? 'فلاتر' : 'Filters'}</span>
+          <span>[Ctrl+Z] {lang === 'ar' ? 'تراجع' : 'Undo'}</span>
           <span>·</span>
           <span>[Ctrl+P] {lang === 'ar' ? 'طباعة' : 'Print'}</span>
         </span>
@@ -502,12 +578,19 @@ export const EditorView: React.FC<EditorViewProps> = ({
               imageSrc={activePage.originalDataUrl}
               corners={draftCorners}
               edgeSource={activePage.edgeSource}
+              lang={lang}
+              onInteractionStart={() => onRecordSnapshot?.(activePage.id)}
               onChange={(next) => {
                 setDraftCorners(next);
-                onUpdatePage(activePage.id, (prev) => ({
-                  ...prev,
-                  edgeSource: 'manual',
-                }));
+                onUpdatePage(
+                  activePage.id,
+                  (prev) => ({
+                    ...prev,
+                    corners: next,
+                    edgeSource: 'manual',
+                  }),
+                  { skipHistory: true }
+                );
               }}
             />
           ) : (
@@ -533,14 +616,20 @@ export const EditorView: React.FC<EditorViewProps> = ({
                 />
 
                 {/* Top-start view indicator */}
-                <div className="absolute top-2 start-2 bg-slate-950/75 text-white text-[11px] font-medium px-2.5 py-1 rounded-lg backdrop-blur-sm pointer-events-none">
+                <div
+                  className={`absolute top-2 start-2 text-[11px] font-bold px-2.5 py-1 rounded-lg backdrop-blur-sm pointer-events-none ${
+                    showOriginal
+                      ? 'bg-amber-500/95 text-slate-950'
+                      : 'bg-slate-950/75 text-white'
+                  }`}
+                >
                   {showOriginal
                     ? lang === 'ar'
-                      ? 'الصورة الأصلية'
-                      : 'Original Photo'
+                      ? 'قبل — الصورة الأصلية'
+                      : 'Before — Original Photo'
                     : lang === 'ar'
-                      ? 'النتيجة بعد القص والتظبيط'
-                      : 'Auto-Cropped & Cleaned'}
+                      ? 'بعد التهذيب والقص'
+                      : 'After — Auto-Cropped & Cleaned'}
                 </div>
 
                 {/* Live brush preview SVG */}
@@ -574,13 +663,28 @@ export const EditorView: React.FC<EditorViewProps> = ({
           {/* Quick Bottom Bar Under Canvas */}
           <div className="bg-white border border-slate-200 rounded-2xl px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
+              {onUndoPage && (
+                <button
+                  type="button"
+                  disabled={!canUndo}
+                  onClick={() => onUndoPage(activePage.id)}
+                  title={lang === 'ar' ? 'تراجع عن آخر خطوة (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-800 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <Undo2 className="w-4 h-4 text-teal-700" />
+                  <span>{lang === 'ar' ? 'تراجع' : 'Undo'}</span>
+                </button>
+              )}
+
               {subTab !== 'perspective' && (
                 <button
                   type="button"
                   onClick={() => setShowOriginal((prev) => !prev)}
+                  onPointerDown={() => {}}
+                  title={lang === 'ar' ? 'مقارنة قبل / بعد (Space أو C)' : 'Compare Before / After (Space or C)'}
                   className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
                     showOriginal
-                      ? 'bg-teal-700 text-white'
+                      ? 'bg-amber-500 text-slate-950 font-bold'
                       : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
                   }`}
                 >
@@ -588,22 +692,38 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   <span>
                     {showOriginal
                       ? lang === 'ar'
-                        ? 'عرض النتيجة'
-                        : 'Show Cleaned'
+                        ? 'عرض النتيجة (بعد)'
+                        : 'Show After'
                       : lang === 'ar'
-                        ? 'مقارنة بالأصل'
-                        : 'Compare Original'}
+                        ? 'قبل / بعد'
+                        : 'Before / After'}
                   </span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => onRotatePage(activePage.id)}
-                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <RotateCw className="w-4 h-4" />
-                <span>{lang === 'ar' ? 'تدوير' : 'Rotate'}</span>
-              </button>
+
+              <div className="inline-flex items-center rounded-xl bg-slate-100 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => onRotatePage(activePage.id, -90)}
+                  title={lang === 'ar' ? 'تدوير 90° يسار (Shift+R)' : 'Rotate 90° Left (Shift+R)'}
+                  aria-label={lang === 'ar' ? 'تدوير يسار' : 'Rotate Left'}
+                  className="min-h-[36px] px-2.5 py-1 rounded-lg hover:bg-white text-slate-800 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span className="hidden sm:inline">-90°</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRotatePage(activePage.id, 90)}
+                  title={lang === 'ar' ? 'تدوير 90° يمين (R)' : 'Rotate 90° Right (R)'}
+                  aria-label={lang === 'ar' ? 'تدوير يمين' : 'Rotate Right'}
+                  className="min-h-[36px] px-2.5 py-1 rounded-lg hover:bg-white text-slate-800 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                >
+                  <RotateCw className="w-4 h-4" />
+                  <span className="hidden sm:inline">+90°</span>
+                </button>
+              </div>
+
               {onStartRetakePage && (
                 <button
                   type="button"
@@ -737,39 +857,62 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     disabled={detectingAi}
                     onClick={handleAutoDetect}
-                    className="min-h-[44px] px-2.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                    className="min-h-[44px] px-2.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
                   >
-                    <Wand2 className={`w-4 h-4 text-teal-700 ${detectingAi ? 'animate-spin' : ''}`} />
+                    <Wand2 className={`w-4 h-4 text-teal-700 shrink-0 ${detectingAi ? 'animate-spin' : ''}`} />
                     <span className="truncate">
                       {detectingAi
                         ? lang === 'ar'
                           ? 'جاري التحديد...'
                           : 'Detecting...'
                         : lang === 'ar'
-                          ? 'تحديد ذكي AI'
-                          : 'AI Detect'}
+                          ? 'إعادة التحديد التلقائي'
+                          : 'Re-Detect Auto'}
                     </span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => setDraftCorners(FULL_CORNERS)}
+                    onClick={() => onRotatePage(activePage.id, 90)}
+                    className="min-h-[44px] px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <RotateCw className="w-4 h-4 text-teal-700 shrink-0" />
+                    <span className="truncate">{lang === 'ar' ? 'تدوير 90°' : 'Rotate 90°'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRecordSnapshot?.(activePage.id);
+                      setDraftCorners(FULL_CORNERS);
+                      onUpdatePage(
+                        activePage.id,
+                        (prev) => ({
+                          ...prev,
+                          corners: FULL_CORNERS,
+                          edgeSource: 'manual',
+                        }),
+                        { skipHistory: true }
+                      );
+                    }}
                     className="min-h-[44px] px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
-                    <Maximize2 className="w-4 h-4" />
+                    <Maximize2 className="w-4 h-4 shrink-0" />
                     <span className="truncate">{lang === 'ar' ? 'كامل الصورة' : 'Full Frame'}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => setDraftCorners(DEFAULT_CORNERS)}
+                    disabled={resettingAuto}
+                    onClick={handleResetAuto}
                     className="min-h-[44px] px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
-                    <RotateCcw className="w-4 h-4" />
-                    <span className="truncate">{t.resetCorners}</span>
+                    <RotateCcw className="w-4 h-4 shrink-0" />
+                    <span className="truncate">
+                      {lang === 'ar' ? 'إعادة التلقائي' : t.resetCorners}
+                    </span>
                   </button>
                 </div>
                 <button
@@ -778,7 +921,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
                   className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <Check className="w-5 h-5" />
-                  <span>{lang === 'ar' ? 'موافق واعتماد القص' : t.applyCrop}</span>
+                  <span>{lang === 'ar' ? 'اعتماد القص والمتابعة' : t.applyCrop}</span>
                 </button>
               </div>
             )}
@@ -848,16 +991,12 @@ export const EditorView: React.FC<EditorViewProps> = ({
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() =>
-                      onUpdatePage(activePage.id, (prev) => ({
-                        ...prev,
-                        enhancements: DEFAULT_ENHANCEMENTS,
-                      }))
-                    }
+                    disabled={resettingAuto}
+                    onClick={handleResetAuto}
                     className="flex-1 min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <RotateCcw className="w-4 h-4" />
-                    <span>{t.resetAdjustments}</span>
+                    <span>{lang === 'ar' ? 'إعادة التلقائي' : t.resetAdjustments}</span>
                   </button>
                   {pages.length > 1 && onApplyEnhancementsToAll && (
                     <button
@@ -1089,33 +1228,59 @@ export const EditorView: React.FC<EditorViewProps> = ({
             )}
 
             {/* Quick Finish Actions */}
-            <div className="pt-4 border-t border-slate-200 grid grid-cols-3 gap-2">
-              {onPrintPages && (
+            <div className="pt-4 border-t border-slate-200 space-y-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {onGoCardA4 && (
+                  <button
+                    type="button"
+                    onClick={onGoCardA4}
+                    className="min-h-[46px] px-2.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <CreditCard className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{lang === 'ar' ? 'بطاقة A4' : 'Card A4'}</span>
+                  </button>
+                )}
+                {onPrintPages && (
+                  <button
+                    type="button"
+                    onClick={onPrintPages}
+                    className="min-h-[46px] px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4 shrink-0 text-teal-700" />
+                    <span className="truncate">{lang === 'ar' ? 'طباعة' : 'Print'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={onPrintPages}
-                  className="min-h-[46px] px-2.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  onClick={() => {
+                    onUpdatePage(
+                      activePage.id,
+                      (prev) => ({ ...prev, cropApproved: true }),
+                      { skipHistory: true }
+                    );
+                    onGoExport();
+                  }}
+                  className="min-h-[46px] px-2.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                 >
-                  <Printer className="w-4 h-4 shrink-0 text-teal-700" />
-                  <span className="truncate">{lang === 'ar' ? 'طباعة' : 'Print'}</span>
+                  <FileDown className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{lang === 'ar' ? 'اعتماد وPDF' : 'Approve & PDF'}</span>
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={onGoExport}
-                className="min-h-[46px] px-2.5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <FileDown className="w-4 h-4 shrink-0" />
-                <span className="truncate">{lang === 'ar' ? 'تصدير PDF' : 'Export PDF'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={onGoOcr}
-                className="min-h-[46px] px-2.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <ScanText className="w-4 h-4 shrink-0" />
-                <span className="truncate">{lang === 'ar' ? 'استخراج Word' : 'Text & Word'}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdatePage(
+                      activePage.id,
+                      (prev) => ({ ...prev, cropApproved: true }),
+                      { skipHistory: true }
+                    );
+                    onGoOcr();
+                  }}
+                  className="min-h-[46px] px-2.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <ScanText className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{lang === 'ar' ? 'OCR وWord' : 'OCR & Word'}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

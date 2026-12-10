@@ -68,6 +68,16 @@ export interface SignatureStamp {
   widthRatio: number; // normalized width 0.1..0.6
 }
 
+export interface PageSnapshot {
+  corners: QuadCorners;
+  rotation: 0 | 90 | 180 | 270;
+  enhancements: EnhancementSettings;
+  strokes: BrushStroke[];
+  watermark: WatermarkSettings;
+  signature?: SignatureStamp | null;
+  edgeSource?: 'ai' | 'local' | 'manual';
+}
+
 export interface ScannedPage {
   id: string;
   title: string;
@@ -86,6 +96,12 @@ export interface ScannedPage {
   cardRole: CardRole;
   edgeSource?: 'ai' | 'local' | 'manual';
   cropApproved?: boolean;
+  autoDefaults?: {
+    corners: QuadCorners;
+    enhancements: EnhancementSettings;
+    edgeSource?: 'ai' | 'local' | 'manual';
+    detectedProfile?: 'document' | 'card';
+  };
   ocrText?: string;
   createdAt: number;
 }
@@ -157,10 +173,12 @@ export interface SavedDocumentRecord {
 }
 
 export interface GoogleUserProfile {
+  uid?: string;
   name: string;
   email: string;
   picture?: string;
   isDemo: boolean;
+  driveAuthorized?: boolean;
 }
 
 export interface SyncSettings {

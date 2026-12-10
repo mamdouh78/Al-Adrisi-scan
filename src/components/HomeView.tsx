@@ -300,19 +300,24 @@ export const HomeView: React.FC<HomeViewProps> = ({
           aria-label={isRtl ? 'حالة المزامنة السحابية' : 'Cloud Sync Status'}
           className="min-h-[46px] px-3.5 rounded-2xl bg-white border border-slate-200/90 shadow-xs hover:bg-slate-50 flex items-center gap-2 shrink-0 transition-colors cursor-pointer"
         >
-          {googleUser && effectiveOnline ? (
-            <Cloud className="w-5 h-5 text-sky-600" />
+          {googleUser?.picture ? (
+            <img
+              src={googleUser.picture}
+              alt={googleUser.name}
+              referrerPolicy="no-referrer"
+              className="w-6 h-6 rounded-full object-cover shrink-0 border border-teal-500"
+            />
+          ) : googleUser && effectiveOnline ? (
+            <Cloud className="w-5 h-5 text-sky-600 shrink-0" />
           ) : (
-            <CloudOff className="w-5 h-5 text-slate-500" />
+            <CloudOff className="w-5 h-5 text-slate-500 shrink-0" />
           )}
-          <span className="hidden sm:inline text-xs font-semibold text-slate-700">
+          <span className="hidden sm:inline text-xs font-semibold text-slate-700 truncate max-w-[140px]" dir="auto">
             {googleUser
-              ? isRtl
-                ? 'متصل بـ Drive'
-                : 'Drive Connected'
+              ? googleUser.name
               : isRtl
-                ? 'ربط Drive'
-                : 'Connect Drive'}
+                ? 'دخول Google / Drive'
+                : 'Sign in Google'}
           </span>
         </button>
       </div>

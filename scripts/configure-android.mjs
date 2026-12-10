@@ -13,8 +13,8 @@ if (!fs.existsSync(androidDir)) {
 }
 
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'));
-const rawVersion = String(pkg.version || '1.3.0').replace(/^v/, '');
-const [maj = 1, min = 3, pat = 0] = rawVersion.split('.').map((n) => parseInt(n, 10) || 0);
+const rawVersion = String(pkg.version || '1.4.0').replace(/^v/, '');
+const [maj = 1, min = 4, pat = 0] = rawVersion.split('.').map((n) => parseInt(n, 10) || 0);
 const versionCode = maj * 10000 + min * 100 + pat;
 
 // 1. Update app/build.gradle versionCode, versionName, and optional release signing
@@ -46,7 +46,9 @@ if (fs.existsSync(appBuildGradlePath)) {
   }
 
   fs.writeFileSync(appBuildGradlePath, gradle, 'utf-8');
-  console.log(`Updated app/build.gradle -> versionName=${rawVersion}, versionCode=${versionCode}`);
+  console.log(
+    `Updated app/build.gradle -> versionName=${rawVersion}, versionCode=${versionCode} (upgrade-ready)`
+  );
 }
 
 // 2. Update strings.xml with Arabic app name

@@ -24,11 +24,7 @@ import {
 } from 'lucide-react';
 import { CaptureMode, EnhancementSettings, Language, QuadCorners, ScannedPage } from '../types';
 import { TranslationSchema } from '../i18n/translations';
-import {
-  autoDetectDocumentCorners,
-  DEFAULT_CORNERS,
-  loadImage,
-} from '../utils/imageProcessing';
+import { loadImage } from '../utils/imageProcessing';
 import { generateSampleDocument, generateSampleIdCard } from '../utils/sampleGenerator';
 import { decodeQrFromImage, decodeQrFromVideo } from '../utils/qrDecode';
 import { isPdfFile, renderPdfToImages } from '../utils/pdfImport';
@@ -130,6 +126,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
   const [hdEnabled, setHdEnabled] = useState(true);
+  const [showAlignGrid, setShowAlignGrid] = useState(true);
   const [idSideStep, setIdSideStep] = useState<'front' | 'back'>('front');
   const [subShootStyle, setSubShootStyle] = useState<'single' | 'batch'>('single');
   const [showSamples, setShowSamples] = useState(false);
@@ -139,10 +136,10 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
   const [busy, setBusy] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
 
-  // Live Contour Tracking & Auto-Snap
-  const [liveContour, setLiveContour] = useState<QuadCorners | null>(null);
+  // Silent Frame Steadiness for Optional Auto-Snap (no moving contour borders shown during aim)
   const [autoSnap, setAutoSnap] = useState(false);
-  const lastContourRef = useRef<QuadCorners | null>(null);
+  const [autoSnapStep, setAutoSnapStep] = useState(0);
+  const prevLumaSampleRef = useRef<Uint8Array | null>(null);
   const steadyTicksRef = useRef(0);
   const lastAutoSnapAtRef = useRef(0);
 
@@ -378,16 +375,11 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
     void handleCapture();
   };
 
-  // Live Real-time Document Contour Tracking + Optional Auto-Snap
+  // Silent frame-stability check ONLY when optional Auto-Snap is toggled on (never draws moving edges)
   useEffect(() => {
-    if (
-      cameraStatus !== 'ready' ||
-      captureMode === 'qr' ||
-      captureMode === 'id-card' ||
-      showSamples ||
-      busy
-    ) {
-      setLiveContour(null);
+    if (!autoSnap || cameraStatus !== 'ready' || captureMode === 'qr' || showSamples || busy) {
+      setAutoSnapStep(0);
+      prevLumaSampleRef.current = null;
       steadyTicksRef.current = 0;
       return;
     }
@@ -399,57 +391,48 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
     const timer = setInterval(() => {
       const video = videoRef.current;
       if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
-      const targetW = 192;
-      const targetH = Math.max(96, Math.round((video.videoHeight / video.videoWidth) * targetW));
-      if (canvas.width !== targetW || canvas.height !== targetH) {
-        canvas.width = targetW;
-        canvas.height = targetH;
+      const sampleW = 64;
+      const sampleH = 48;
+      if (canvas.width !== sampleW || canvas.height !== sampleH) {
+        canvas.width = sampleW;
+        canvas.height = sampleH;
       }
-      ctx.drawImage(video, 0, 0, targetW, targetH);
-      const quad = autoDetectDocumentCorners(canvas);
-
-      const isDefaultFallback = quad.every(
-        (pt, idx) =>
-          Math.abs(pt.x - DEFAULT_CORNERS[idx].x) < 0.015 &&
-          Math.abs(pt.y - DEFAULT_CORNERS[idx].y) < 0.015
-      );
-
-      if (isDefaultFallback) {
-        setLiveContour(null);
-        lastContourRef.current = null;
-        steadyTicksRef.current = 0;
-        return;
+      ctx.drawImage(video, 0, 0, sampleW, sampleH);
+      const { data } = ctx.getImageData(0, 0, sampleW, sampleH);
+      const curr = new Uint8Array(sampleW * sampleH);
+      for (let i = 0; i < curr.length; i++) {
+        const p = i * 4;
+        curr[i] = Math.round(0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]);
       }
 
-      setLiveContour(quad);
-
-      if (autoSnap) {
-        const prev = lastContourRef.current;
-        if (prev) {
-          const maxDelta = Math.max(
-            ...quad.map((pt, i) => Math.hypot(pt.x - prev[i].x, pt.y - prev[i].y))
-          );
-          if (maxDelta < 0.026) {
-            steadyTicksRef.current += 1;
-          } else {
-            steadyTicksRef.current = 0;
-          }
-        } else {
-          steadyTicksRef.current = 1;
+      const prev = prevLumaSampleRef.current;
+      if (prev) {
+        let diffSum = 0;
+        for (let i = 0; i < curr.length; i++) {
+          diffSum += Math.abs(curr[i] - prev[i]);
         }
-        lastContourRef.current = quad;
-
-        const now = Date.now();
-        if (steadyTicksRef.current >= 3 && now - lastAutoSnapAtRef.current > 2600) {
+        const meanDiff = diffSum / curr.length;
+        if (meanDiff < 3.8) {
+          steadyTicksRef.current += 1;
+        } else {
           steadyTicksRef.current = 0;
-          lastAutoSnapAtRef.current = now;
-          handleCaptureRef.current();
         }
       } else {
-        lastContourRef.current = quad;
-        steadyTicksRef.current = 0;
+        steadyTicksRef.current = 1;
       }
-    }, 350);
+
+      prevLumaSampleRef.current = curr;
+      setAutoSnapStep(Math.min(3, steadyTicksRef.current));
+
+      const now = Date.now();
+      if (steadyTicksRef.current >= 3 && now - lastAutoSnapAtRef.current > 2400) {
+        steadyTicksRef.current = 0;
+        setAutoSnapStep(0);
+        prevLumaSampleRef.current = null;
+        lastAutoSnapAtRef.current = now;
+        handleCaptureRef.current();
+      }
+    }, 320);
 
     return () => clearInterval(timer);
   }, [cameraStatus, captureMode, showSamples, busy, autoSnap]);
@@ -680,17 +663,33 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
             </button>
 
             {captureMode !== 'qr' && (
-              <button
-                type="button"
-                onClick={() => setAutoSnap((a) => !a)}
-                className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
-                  autoSnap
-                    ? 'border-teal-400 bg-teal-600 text-white'
-                    : 'border-slate-600 text-slate-300 hover:bg-white/10'
-                }`}
-              >
-                {isRtl ? 'التقاط تلقائي' : 'Auto Snap'}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setAutoSnap((a) => !a)}
+                  className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                    autoSnap
+                      ? 'border-teal-400 bg-teal-600 text-white'
+                      : 'border-slate-600 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  {isRtl ? 'التقاط تلقائي' : 'Auto Snap'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAlignGrid((g) => !g)}
+                  title={isRtl ? 'شبكة محاذاة لاستقامة المستند' : 'Alignment guide grid'}
+                  aria-pressed={showAlignGrid}
+                  className={`min-h-[34px] px-2 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                    showAlignGrid
+                      ? 'border-teal-400/80 bg-teal-500/20 text-teal-200'
+                      : 'border-slate-600 text-slate-400 hover:bg-white/10'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{isRtl ? 'شبكة' : 'Grid'}</span>
+                </button>
+              </>
             )}
 
             <button
@@ -789,6 +788,15 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       {idSideStep === 'front' ? t.idStepFront : t.idStepBack}
                     </span>
                   </div>
+                  {showAlignGrid && (
+                    <div className="absolute inset-0 pointer-events-none">
+                      <div className="absolute inset-y-0 left-1/3 w-px bg-white/20" />
+                      <div className="absolute inset-y-0 left-2/3 w-px bg-white/20" />
+                      <div className="absolute inset-x-0 top-1/3 h-px bg-white/20" />
+                      <div className="absolute inset-x-0 top-2/3 h-px bg-white/20" />
+                      <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-5 border border-teal-300/45 rounded-full" />
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="w-[84%] h-[82%] border border-white/25 rounded-xl relative">
@@ -796,39 +804,48 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                   <div className="absolute -top-0.5 -right-0.5 w-6 h-6 border-t-4 border-r-4 border-teal-400 rounded-tr-lg" />
                   <div className="absolute -bottom-0.5 -left-0.5 w-6 h-6 border-b-4 border-l-4 border-teal-400 rounded-bl-lg" />
                   <div className="absolute -bottom-0.5 -right-0.5 w-6 h-6 border-b-4 border-r-4 border-teal-400 rounded-br-lg" />
+                  {showAlignGrid && (
+                    <div className="absolute inset-0 pointer-events-none">
+                      <div className="absolute inset-y-0 left-1/3 w-px bg-white/20" />
+                      <div className="absolute inset-y-0 left-2/3 w-px bg-white/20" />
+                      <div className="absolute inset-x-0 top-1/3 h-px bg-white/20" />
+                      <div className="absolute inset-x-0 top-2/3 h-px bg-white/20" />
+                      <div className="absolute inset-x-6 top-1/2 h-px border-t border-dashed border-teal-300/30" />
+                      <div className="absolute inset-y-6 left-1/2 w-px border-l border-dashed border-teal-300/30" />
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           )}
 
-          {/* Live Detected Document Edge Polygon Overlay */}
-          {cameraStatus === 'ready' && liveContour && captureMode !== 'qr' && captureMode !== 'id-card' && (
-            <svg
-              viewBox="0 0 100 100"
-              preserveAspectRatio="none"
-              className="absolute inset-0 w-full h-full pointer-events-none z-10"
-            >
-              <polygon
-                points={liveContour
-                  .map((pt) => `${(pt.x * 100).toFixed(2)},${(pt.y * 100).toFixed(2)}`)
-                  .join(' ')}
-                fill="rgba(20, 184, 166, 0.14)"
-                stroke="#2dd4bf"
-                strokeWidth="0.65"
-                strokeLinejoin="round"
-              />
-              {liveContour.map((pt, i) => (
-                <circle
-                  key={i}
-                  cx={(pt.x * 100).toFixed(2)}
-                  cy={(pt.y * 100).toFixed(2)}
-                  r="1.2"
-                  fill="#2dd4bf"
-                  stroke="#0f172a"
-                  strokeWidth="0.35"
-                />
-              ))}
-            </svg>
+          {cameraStatus === 'ready' && autoSnap && autoSnapStep > 0 && captureMode !== 'qr' && (
+            <div className="pointer-events-none absolute top-14 inset-x-0 flex justify-center z-20">
+              <div className="bg-amber-400 text-slate-950 text-[11px] font-extrabold px-3 py-1 rounded-full shadow-md">
+                {isRtl ? 'لا تتحرك — جاري الالتقاط التلقائي...' : 'Hold steady — Auto-snapping...'}
+              </div>
+            </div>
+          )}
+
+          {cameraStatus === 'ready' && !modeHint && !retakeTargetPage && captureMode !== 'qr' && (
+            <div className="pointer-events-none absolute top-3 inset-x-4 flex justify-center z-10">
+              <div className="bg-slate-950/70 backdrop-blur-md border border-white/15 text-slate-100 text-[11px] sm:text-xs font-medium px-3.5 py-1.5 rounded-2xl text-center">
+                {isRtl
+                  ? 'ضع المستند داخل الإطار والتقط — سيتم قص الحواف وإزالة الخلفية تلقائياً'
+                  : 'Place document inside the frame & snap — edges and background auto-trim'}
+              </div>
+            </div>
+          )}
+
+          {busy && !uploadProgress && (
+            <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-xs z-30 flex flex-col items-center justify-center p-6 text-center text-white">
+              <div className="w-10 h-10 border-4 border-teal-400 border-t-transparent rounded-full animate-spin mb-3" />
+              <p className="text-sm font-bold">
+                {isRtl
+                  ? 'جاري مسح المستند، تحديد الحواف وإزالة الخلفية...'
+                  : 'Scanning document, trimming edges & removing background...'}
+              </p>
+            </div>
           )}
 
           {/* Front/Back Switcher for ID Card Mode */}

@@ -26,6 +26,11 @@
     color: #ffffff;
   }
 
+  .hero-dark-surface {
+    background-color: #0b253c;
+    color: #ffffff;
+  }
+
   .hero-dark-surface ::selection,
   .bg-slate-950 ::selection,
   .bg-slate-900 ::selection {

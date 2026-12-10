@@ -60,10 +60,11 @@ async function startServer() {
 
   app.get('/api/version', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
     try {
       const pkgPath = path.resolve(__dirname, 'package.json');
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
-      const rawVersion = pkg.version || '1.3.0';
+      const rawVersion = String(pkg.version || '1.4.0').replace(/^v/, '');
       res.json({
         version: `v${rawVersion}`,
         rawVersion,
@@ -72,8 +73,8 @@ async function startServer() {
       });
     } catch {
       res.json({
-        version: 'v1.3.0',
-        rawVersion: '1.3.0',
+        version: 'v1.4.0',
+        rawVersion: '1.4.0',
         appName: 'الإدريسي سكان',
         serverTime: new Date().toISOString(),
       });

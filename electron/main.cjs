@@ -32,9 +32,10 @@ async function startEmbeddedServer() {
 
   expressApp.get('/api/version', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
-      const rawVersion = pkg.version || '1.3.0';
+      const rawVersion = String(pkg.version || '1.4.0').replace(/^v/, '');
       res.json({
         version: `v${rawVersion}`,
         rawVersion,
@@ -43,8 +44,8 @@ async function startEmbeddedServer() {
       });
     } catch {
       res.json({
-        version: 'v1.3.0',
-        rawVersion: '1.3.0',
+        version: 'v1.4.0',
+        rawVersion: '1.4.0',
         appName: 'الإدريسي سكان',
         serverTime: new Date().toISOString(),
       });
@@ -279,8 +280,22 @@ async function startEmbeddedServer() {
     }
   });
 
-  expressApp.use(express.static(distDir));
+  expressApp.use(
+    express.static(distDir, {
+      setHeaders: (res, filePath) => {
+        if (
+          filePath.endsWith('sw.js') ||
+          filePath.endsWith('registerSW.js') ||
+          filePath.endsWith('manifest.webmanifest') ||
+          filePath.endsWith('index.html')
+        ) {
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        }
+      },
+    })
+  );
   expressApp.get('*', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.sendFile(path.join(distDir, 'index.html'));
   });
 
@@ -355,6 +370,9 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+    if (process.platform === 'win32') {
+      app.setAppUserModelId('com.alidrisi.scan');
+    }
     loadDesktopEnv();
 
     session.defaultSession.setPermissionRequestHandler(

@@ -23,6 +23,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Undo2,
   Wand2,
 } from 'lucide-react';
 import { EnhancementSettings, FilterPreset, Language, QuadCorners, ScannedPage } from '../types';
@@ -41,9 +42,17 @@ interface BatchReviewViewProps {
   activePageId: string | null;
   activeBatchName?: string | null;
   preferCardNext?: boolean;
+  canUndo?: boolean;
   onSelectPage: (id: string) => void;
-  onUpdatePage: (id: string, updater: (prev: ScannedPage) => ScannedPage) => void;
-  onRotatePage: (id: string) => void;
+  onUpdatePage: (
+    id: string,
+    updater: (prev: ScannedPage) => ScannedPage,
+    historyOpts?: { skipHistory?: boolean; groupKey?: string }
+  ) => void;
+  onRotatePage: (id: string, delta?: 90 | -90) => void;
+  onUndoPage?: (id: string) => void;
+  onResetPageToAuto?: (id: string) => void | Promise<void>;
+  onRecordSnapshot?: (id: string) => void;
   onDeletePage: (id: string) => void;
   onMovePage?: (id: string, delta: -1 | 1) => void;
   onReorderPage?: (fromId: string, toId: string) => void;
@@ -66,9 +75,13 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
   activePageId,
   activeBatchName,
   preferCardNext = false,
+  canUndo = false,
   onSelectPage,
   onUpdatePage,
   onRotatePage,
+  onUndoPage,
+  onResetPageToAuto,
+  onRecordSnapshot,
   onDeletePage,
   onMovePage,
   onReorderPage,
@@ -109,6 +122,8 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
   const [editingBatchName, setEditingBatchName] = useState(false);
   const [batchNameDraft, setBatchNameDraft] = useState('');
   const [showSliders, setShowSliders] = useState(false);
+  const [compareOriginal, setCompareOriginal] = useState(false);
+  const [resettingAuto, setResettingAuto] = useState(false);
 
   const previewSeqRef = useRef(0);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -116,6 +131,7 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
 
   // Sync draftCorners when switching active page
   useEffect(() => {
+    setCompareOriginal(false);
     if (activePage) {
       setDraftCorners(activePage.corners);
       setLivePreviewUrl(activePage.processedDataUrl);
@@ -129,6 +145,20 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
     }
   }, [activePage?.id]);
 
+  // Keep draftCorners synchronized if external actions (Undo / Reset to Auto) update corners
+  useEffect(() => {
+    if (!activePage) return;
+    setDraftCorners((curr) => {
+      if (!curr) return activePage.corners;
+      const same = curr.every(
+        (pt, idx) =>
+          Math.abs(pt.x - activePage.corners[idx].x) < 1e-4 &&
+          Math.abs(pt.y - activePage.corners[idx].y) < 1e-4
+      );
+      return same ? curr : activePage.corners;
+    });
+  }, [activePage?.corners]);
+
   // Live cropped & cleaned preview whenever corners, rotation, or enhancements change
   useEffect(() => {
     if (!activePage || !draftCorners) return;
@@ -138,10 +168,13 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
     setRenderingLive(true);
 
     debounceTimerRef.current = setTimeout(() => {
-      processPagePipeline({
-        ...activePage,
-        corners: draftCorners,
-      })
+      processPagePipeline(
+        {
+          ...activePage,
+          corners: draftCorners,
+        },
+        760
+      )
         .then((res) => {
           if (previewSeqRef.current !== seq) return;
           setLivePreviewUrl(res.dataUrl);
@@ -152,7 +185,7 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
             setRenderingLive(false);
           }
         });
-    }, 85);
+    }, 45);
 
     return () => {
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
@@ -163,6 +196,20 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
     activePage?.enhancements,
     draftCorners,
   ]);
+
+  // Listen to global desktop shortcut events (Space/C compare & Enter approve)
+  useEffect(() => {
+    const onToggleCompare = () => setCompareOriginal((v) => !v);
+    window.addEventListener('idrisi-toggle-compare', onToggleCompare);
+    return () => window.removeEventListener('idrisi-toggle-compare', onToggleCompare);
+  }, []);
+
+  const approveCurrentRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    const onApproveShortcut = () => approveCurrentRef.current();
+    window.addEventListener('idrisi-approve-active', onApproveShortcut);
+    return () => window.removeEventListener('idrisi-approve-active', onApproveShortcut);
+  }, []);
 
   if (!activePage || !draftCorners) {
     return (
@@ -226,11 +273,15 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
   };
 
   const handleApproveCurrentPage = () => {
-    onUpdatePage(activePage.id, (prev) => ({
-      ...prev,
-      corners: draftCorners,
-      cropApproved: true,
-    }));
+    onUpdatePage(
+      activePage.id,
+      (prev) => ({
+        ...prev,
+        corners: draftCorners,
+        cropApproved: true,
+      }),
+      { skipHistory: true }
+    );
 
     const nextUnapproved = pages.find(
       (p, idx) => idx !== activeIndex && !p.cropApproved
@@ -243,18 +294,23 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
       onApproveAllAndContinue(preferCardNext ? 'card-a4' : 'edit');
     }
   };
+  approveCurrentRef.current = handleApproveCurrentPage;
 
   const handleApproveAll = (
     target: 'edit' | 'export' | 'card-a4' | 'word' | 'excel'
   ) => {
-    onUpdatePage(activePage.id, (prev) => ({
-      ...prev,
-      corners: draftCorners,
-      cropApproved: true,
-    }));
+    onUpdatePage(
+      activePage.id,
+      (prev) => ({
+        ...prev,
+        corners: draftCorners,
+        cropApproved: true,
+      }),
+      { skipHistory: true }
+    );
     for (const p of pages) {
       if (p.id !== activePage.id && !p.cropApproved) {
-        onUpdatePage(p.id, (prev) => ({ ...prev, cropApproved: true }));
+        onUpdatePage(p.id, (prev) => ({ ...prev, cropApproved: true }), { skipHistory: true });
       }
     }
     onApproveAllAndContinue(target);
@@ -271,9 +327,37 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
     key: K,
     val: EnhancementSettings[K]
   ) => {
+    onUpdatePage(
+      activePage.id,
+      (prev) => ({
+        ...prev,
+        enhancements: { ...prev.enhancements, [key]: val },
+      }),
+      { groupKey: `slider-${String(key)}` }
+    );
+  };
+
+  const handleResetAuto = async () => {
+    if (resettingAuto) return;
+    if (onResetPageToAuto) {
+      setResettingAuto(true);
+      try {
+        await onResetPageToAuto(activePage.id);
+      } finally {
+        setResettingAuto(false);
+      }
+      return;
+    }
+    const targetCorners = activePage.autoDefaults?.corners ?? activePage.corners;
+    const targetEnhancements = activePage.autoDefaults?.enhancements ?? DEFAULT_ENHANCEMENTS;
+    setDraftCorners(targetCorners);
     onUpdatePage(activePage.id, (prev) => ({
       ...prev,
-      enhancements: { ...prev.enhancements, [key]: val },
+      corners: targetCorners,
+      enhancements: targetEnhancements,
+      rotation: 0,
+      strokes: [],
+      edgeSource: prev.autoDefaults?.edgeSource ?? prev.edgeSource,
     }));
   };
 
@@ -412,7 +496,31 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            {onUndoPage && (
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={() => onUndoPage(activePage.id)}
+                title={isRtl ? 'تراجع (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-800 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
+              >
+                <Undo2 className="w-4 h-4 text-teal-700" />
+                <span>{isRtl ? 'تراجع' : 'Undo'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={resettingAuto}
+              onClick={handleResetAuto}
+              title={isRtl ? 'إعادة الضبط للوضع التلقائي الذكي' : 'Reset to Smart Auto'}
+              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-800 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <RotateCcw className={`w-4 h-4 text-teal-700 ${resettingAuto ? 'animate-spin' : ''}`} />
+              <span>{isRtl ? 'إعادة التلقائي' : 'Reset Auto'}</span>
+            </button>
+
             <button
               type="button"
               disabled={detectingAi}
@@ -426,8 +534,8 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
                     ? 'جاري تحديد الحواف...'
                     : 'Detecting...'
                   : isRtl
-                    ? 'تحديد حواف ذكي'
-                    : 'AI Detect Edges'}
+                    ? 'إعادة التحديد التلقائي'
+                    : 'Re-Detect Auto'}
               </span>
             </button>
 
@@ -464,17 +572,31 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
               className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Maximize2 className="w-4 h-4" />
-              <span>{isRtl ? 'كامل الصورة' : 'Full Frame'}</span>
+              <span className="hidden sm:inline">{isRtl ? 'كامل الصورة' : 'Full Frame'}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => onRotatePage(activePage.id)}
-              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-            >
-              <RotateCw className="w-4 h-4" />
-              <span className="hidden sm:inline">{isRtl ? 'تدوير' : 'Rotate'}</span>
-            </button>
+            <div className="inline-flex items-center rounded-xl bg-slate-100 p-0.5">
+              <button
+                type="button"
+                onClick={() => onRotatePage(activePage.id, -90)}
+                title={isRtl ? 'تدوير 90° يسار (Shift+R)' : 'Rotate 90° Left (Shift+R)'}
+                aria-label={isRtl ? 'تدوير يسار' : 'Rotate Left'}
+                className="min-h-[36px] px-2.5 py-1 rounded-lg hover:bg-white text-slate-700 text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span className="hidden md:inline">-90°</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onRotatePage(activePage.id, 90)}
+                title={isRtl ? 'تدوير 90° يمين (R)' : 'Rotate 90° Right (R)'}
+                aria-label={isRtl ? 'تدوير يمين' : 'Rotate Right'}
+                className="min-h-[36px] px-2.5 py-1 rounded-lg hover:bg-white text-slate-700 text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <RotateCw className="w-4 h-4" />
+                <span className="hidden md:inline">+90°</span>
+              </button>
+            </div>
 
             {onStartRetakePage && (
               <button
@@ -552,14 +674,20 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
             imageSrc={activePage.originalDataUrl}
             corners={draftCorners}
             edgeSource={activePage.edgeSource}
+            lang={lang}
             maxHeightClass="max-h-[54vh]"
+            onInteractionStart={() => onRecordSnapshot?.(activePage.id)}
             onChange={(next) => {
               setDraftCorners(next);
-              onUpdatePage(activePage.id, (prev) => ({
-                ...prev,
-                corners: next,
-                edgeSource: 'manual',
-              }));
+              onUpdatePage(
+                activePage.id,
+                (prev) => ({
+                  ...prev,
+                  corners: next,
+                  edgeSource: 'manual',
+                }),
+                { skipHistory: true }
+              );
             }}
           />
 
@@ -604,7 +732,7 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
             mobileMode === 'preview' ? 'flex' : 'hidden lg:flex'
           }`}
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold text-slate-900">
                 {isRtl ? 'المعاينة الحية وتغيير النمط' : 'Live Preview & Document Style'}
@@ -614,32 +742,69 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
                 {renderingLive ? (isRtl ? ' · جاري التحديث...' : ' · Updating...') : ''}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowSliders((s) => !s)}
-              className={`min-h-[36px] px-2.5 py-1 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                showSliders
-                  ? 'bg-teal-700 text-white border-teal-700'
-                  : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>{isRtl ? 'ضبط الإضاءة والحدة' : 'Fine-Tune'}</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setCompareOriginal((v) => !v)}
+                title={isRtl ? 'مقارنة قبل / بعد (Space أو C)' : 'Compare Before / After (Space or C)'}
+                className={`min-h-[36px] px-2.5 py-1 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  compareOriginal
+                    ? 'bg-amber-500 text-slate-950 border-amber-500 font-bold'
+                    : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>{compareOriginal ? (isRtl ? 'الأصل (قبل)' : 'Before') : (isRtl ? 'قبل / بعد' : 'Before / After')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSliders((s) => !s)}
+                className={`min-h-[36px] px-2.5 py-1 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  showSliders
+                    ? 'bg-teal-700 text-white border-teal-700'
+                    : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>{isRtl ? 'ضبط يدوي' : 'Adjust'}</span>
+              </button>
+            </div>
           </div>
 
-          <div className="flex-1 min-h-[240px] max-h-[42vh] bg-slate-100 border border-slate-200 rounded-2xl p-3 flex items-center justify-center overflow-hidden">
-            {livePreviewUrl ? (
+          <div
+            onPointerDown={() => setCompareOriginal(true)}
+            onPointerUp={() => setCompareOriginal(false)}
+            onPointerCancel={() => setCompareOriginal(false)}
+            title={isRtl ? 'اضغط مطولاً أو استعمل زر قبل/بعد للمقارنة السريعة' : 'Press & hold to peek original'}
+            className="relative flex-1 min-h-[240px] max-h-[42vh] bg-slate-100 border border-slate-200 rounded-2xl p-3 flex items-center justify-center overflow-hidden select-none cursor-pointer"
+          >
+            {(compareOriginal ? activePage.originalDataUrl : livePreviewUrl) ? (
               <img
-                src={livePreviewUrl}
+                src={compareOriginal ? activePage.originalDataUrl : livePreviewUrl}
                 alt={activePage.title}
-                className="max-w-full max-h-[38vh] w-auto h-auto rounded-lg shadow-md bg-white object-contain"
+                draggable={false}
+                className="max-w-full max-h-[38vh] w-auto h-auto rounded-lg shadow-md bg-white object-contain pointer-events-none"
               />
             ) : (
               <span className="text-xs text-slate-400">
                 {isRtl ? 'جاري التجهيز...' : 'Preparing...'}
               </span>
             )}
+            <div
+              className={`absolute top-2.5 start-2.5 text-[11px] font-bold px-2.5 py-1 rounded-lg backdrop-blur-sm pointer-events-none ${
+                compareOriginal
+                  ? 'bg-amber-500/95 text-slate-950'
+                  : 'bg-slate-900/80 text-white'
+              }`}
+            >
+              {compareOriginal
+                ? isRtl
+                  ? 'قبل — الصورة الأصلية'
+                  : 'Before — Original'
+                : isRtl
+                  ? 'بعد التهذيب التلقائي'
+                  : 'After — Auto-Cleaned'}
+            </div>
           </div>
 
           {/* 4-Filter Preset Strip */}
@@ -647,17 +812,17 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
               {(
                 [
-                  { id: 'original', label: isRtl ? 'الأصلي + الظل' : 'Original Clean' },
-                  { id: 'enhanced_color', label: isRtl ? 'ألوان محسّنة' : 'Enhanced' },
+                  { id: 'original', label: isRtl ? 'الأصلي + إزالة الظلال' : 'Original + De-shadow' },
+                  { id: 'enhanced_color', label: isRtl ? 'ألوان محسّنة' : 'Magic Color' },
                   { id: 'grayscale', label: isRtl ? 'رمادي للأرشيف' : 'Grayscale' },
-                  { id: 'bw_contrast', label: isRtl ? 'أبيض وأسود' : 'B&W Print' },
+                  { id: 'bw_contrast', label: isRtl ? 'أبيض وأسود للطباعة' : 'B&W Print' },
                 ] as const
               ).map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
                   onClick={() => handleFilterChange(opt.id)}
-                  className={`min-h-[38px] px-2 py-1.5 rounded-xl border text-[11px] font-bold transition-colors cursor-pointer ${
+                  className={`min-h-[40px] px-2 py-1.5 rounded-xl border text-[11px] font-bold leading-tight transition-colors cursor-pointer ${
                     activePage.enhancements.filter === opt.id
                       ? 'bg-teal-700 text-white border-teal-700 shadow-xs'
                       : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -678,6 +843,14 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
                   max={100}
                   suffix="%"
                   onChange={(v) => updateEnhancement('shadowRemoval', v)}
+                />
+                <MiniSlider
+                  label={isRtl ? 'تقليل اللمعان والانعكاس' : 'Glare Reduction'}
+                  value={activePage.enhancements.glareReduction}
+                  min={0}
+                  max={100}
+                  suffix="%"
+                  onChange={(v) => updateEnhancement('glareReduction', v)}
                 />
                 <MiniSlider
                   label={isRtl ? 'السطوع' : 'Brightness'}
@@ -704,22 +877,18 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   <button
                     type="button"
-                    onClick={() =>
-                      onUpdatePage(activePage.id, (prev) => ({
-                        ...prev,
-                        enhancements: DEFAULT_ENHANCEMENTS,
-                      }))
-                    }
-                    className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                    disabled={resettingAuto}
+                    onClick={handleResetAuto}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
                   >
                     <RotateCcw className="w-3 h-3" />
-                    <span>{isRtl ? 'إعادة ضبط' : 'Reset'}</span>
+                    <span>{isRtl ? 'إعادة للوضع التلقائي' : 'Reset Auto'}</span>
                   </button>
                   {pages.length > 1 && onApplyEnhancementsToAll && (
                     <button
                       type="button"
                       onClick={() => onApplyEnhancementsToAll(activePage.enhancements)}
-                      className="flex-1 min-h-[32px] px-2.5 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-[11px] font-bold cursor-pointer"
+                      className="flex-1 min-h-[34px] px-2.5 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-[11px] font-bold cursor-pointer"
                     >
                       {isRtl
                         ? `تطبيق هذا النمط على الكل (${pages.length})`
@@ -937,7 +1106,7 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
             <CreditCard className="w-3.5 h-3.5" />
             <span>{isRtl ? 'بطاقة A4 1:1' : 'Card A4'}</span>
           </button>
-          {onPrintBatch && (
+            {onPrintBatch && (
             <button
               type="button"
               onClick={onPrintBatch}
@@ -947,6 +1116,17 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
               <span>{isRtl ? 'طباعة' : 'Print'}</span>
             </button>
           )}
+          <span className="hidden lg:inline-flex items-center gap-2 text-[11px] text-slate-400 font-mono-num ms-auto">
+            <span>[1-4] {isRtl ? 'فلاتر' : 'Filters'}</span>
+            <span>·</span>
+            <span>[Space] {isRtl ? 'مقارنة' : 'Compare'}</span>
+            <span>·</span>
+            <span>[R] {isRtl ? 'تدوير' : 'Rotate'}</span>
+            <span>·</span>
+            <span>[Ctrl+Z] {isRtl ? 'تراجع' : 'Undo'}</span>
+            <span>·</span>
+            <span>[Enter] {isRtl ? 'اعتماد' : 'Approve'}</span>
+          </span>
         </div>
       </div>
     </div>
