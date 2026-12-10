@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
-import { APP_VERSION, isNewerVersion } from '../config/appInfo';
+import {
+  APP_VERSION,
+  isNewerVersion,
+  loadGithubRepo,
+  normalizeGithubRepoSlug,
+  saveGithubRepo,
+} from '../config/appInfo';
 import { buildApiUrl, isCapacitorNative } from '../config/apiBase';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -8,7 +14,184 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
-export type UpdateCheckState = 'idle' | 'checking' | 'up-to-date' | 'update-available' | 'offline';
+export type UpdateCheckState =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'update-available'
+  | 'needs-repo'
+  | 'offline';
+
+interface GithubAsset {
+  name?: string;
+  browser_download_url?: string;
+}
+
+interface GithubReleasePayload {
+  tag_name?: string;
+  html_url?: string;
+  assets?: GithubAsset[];
+}
+
+interface GithubUpdateResult {
+  repo: string;
+  version: string | null;
+  downloadUrl: string | null;
+}
+
+const DEFAULT_GITHUB_OWNER_HINT = 'mamdouh78';
+
+function isLikelyWindowsDesktop(): boolean {
+  if (typeof window === 'undefined' || isCapacitorNative()) return false;
+  const host = window.location.hostname;
+  const ua = window.navigator.userAgent.toLowerCase();
+  return (
+    (host === 'localhost' || host === '127.0.0.1') &&
+    window.location.port !== '3000' &&
+    ua.includes('windows')
+  );
+}
+
+async function fetchWithTimeout(url: string, timeoutMs = 6500): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function discoverGithubRepoForOwner(): Promise<string> {
+  try {
+    const res = await fetchWithTimeout(
+      `https://api.github.com/users/${DEFAULT_GITHUB_OWNER_HINT}/repos?sort=updated&per_page=30`,
+      5500
+    );
+    if (!res.ok) return '';
+    const repos = (await res.json()) as {
+      full_name?: string;
+      name?: string;
+      description?: string | null;
+      fork?: boolean;
+    }[];
+    if (!Array.isArray(repos)) return '';
+
+    const match = repos.find((r) => {
+      const hay = `${r.name || ''} ${r.description || ''}`.toLowerCase();
+      if (hay.includes('quran') && !hay.includes('idrisi') && !hay.includes('scan')) {
+        return false;
+      }
+      return (
+        hay.includes('idrisi') ||
+        hay.includes('iscan') ||
+        hay.includes('scan') ||
+        hay.includes('إدريسي')
+      );
+    });
+    if (match?.full_name) {
+      return saveGithubRepo(match.full_name);
+    }
+  } catch {
+    // ignore discovery network/rate-limit errors
+  }
+  return '';
+}
+
+async function queryGithubUpdates(
+  repoInput: string,
+  preferApk: boolean,
+  preferExe: boolean
+): Promise<GithubUpdateResult> {
+  let repo = normalizeGithubRepoSlug(repoInput);
+  if (!repo) {
+    repo = await discoverGithubRepoForOwner();
+  }
+  if (!repo) {
+    return { repo: '', version: null, downloadUrl: null };
+  }
+
+  let releaseVersion: string | null = null;
+  let releaseDownloadUrl: string | null = null;
+  let releasePageUrl: string | null = null;
+
+  const releasePromise = fetchWithTimeout(
+    `https://api.github.com/repos/${repo}/releases/latest`,
+    6500
+  )
+    .then(async (res) => {
+      if (!res.ok) return;
+      const data = (await res.json()) as GithubReleasePayload;
+      if (data?.tag_name) {
+        const cleanTag = data.tag_name.trim();
+        releaseVersion = cleanTag.startsWith('v') ? cleanTag : `v${cleanTag}`;
+      }
+      if (data?.html_url) {
+        releasePageUrl = data.html_url;
+      }
+      if (Array.isArray(data?.assets)) {
+        if (preferApk) {
+          const releaseApk = data.assets.find((a) =>
+            a.name?.toLowerCase().endsWith('-release.apk')
+          );
+          const anyApk = data.assets.find((a) => a.name?.toLowerCase().endsWith('.apk'));
+          releaseDownloadUrl =
+            releaseApk?.browser_download_url || anyApk?.browser_download_url || null;
+        } else if (preferExe) {
+          const exeAsset = data.assets.find((a) => a.name?.toLowerCase().endsWith('.exe'));
+          releaseDownloadUrl = exeAsset?.browser_download_url || null;
+        }
+      }
+    })
+    .catch(() => {});
+
+  let branchVersion: string | null = null;
+  const branchPromise = (async () => {
+    for (const branch of ['main', 'master']) {
+      try {
+        const res = await fetchWithTimeout(
+          `https://raw.githubusercontent.com/${repo}/${branch}/package.json?_v=${Date.now()}`,
+          5500
+        );
+        if (!res.ok) continue;
+        const pkg = (await res.json()) as { version?: string };
+        if (pkg?.version) {
+          const clean = String(pkg.version).trim().replace(/^v/i, '');
+          branchVersion = `v${clean}`;
+          return;
+        }
+      } catch {
+        // try next branch
+      }
+    }
+  })();
+
+  await Promise.all([releasePromise, branchPromise]);
+
+  let bestVersion: string | null = releaseVersion;
+  let bestUrl: string | null = releaseDownloadUrl || releasePageUrl;
+
+  if (branchVersion && (!bestVersion || isNewerVersion(branchVersion, bestVersion))) {
+    bestVersion = branchVersion;
+    // If branch package.json is newer than the latest tagged Release, point to Actions / Releases
+    if (!releaseVersion || isNewerVersion(branchVersion, releaseVersion)) {
+      bestUrl = `https://github.com/${repo}/actions`;
+    }
+  }
+
+  if (!bestUrl && bestVersion) {
+    bestUrl = `https://github.com/${repo}/releases`;
+  }
+
+  return {
+    repo,
+    version: bestVersion,
+    downloadUrl: bestUrl,
+  };
+}
 
 export function useAppUpdaterAndInstall() {
   const nativeApp = isCapacitorNative();
@@ -22,6 +205,9 @@ export function useAppUpdaterAndInstall() {
   const [needRefresh, setNeedRefresh] = useState(false);
   const [offlineReady, setOfflineReady] = useState(nativeApp);
   const [serverVersion, setServerVersion] = useState<string | null>(null);
+  const [githubRepo, setGithubRepo] = useState<string>(() => loadGithubRepo());
+  const [remoteReleaseUrl, setRemoteReleaseUrl] = useState<string | null>(null);
+  const [isDesktopApp, setIsDesktopApp] = useState<boolean>(() => isLikelyWindowsDesktop());
   const [checkState, setCheckState] = useState<UpdateCheckState>('idle');
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
   const [dismissedBanner, setDismissedBanner] = useState(false);
@@ -33,6 +219,7 @@ export function useAppUpdaterAndInstall() {
   useEffect(() => {
     const isStandalone =
       nativeApp ||
+      isDesktopApp ||
       window.matchMedia('(display-mode: standalone)').matches ||
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;
     setIsInstalled(isStandalone);
@@ -56,15 +243,15 @@ export function useAppUpdaterAndInstall() {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('appinstalled', handleAppInstalled);
     };
-  }, [nativeApp]);
+  }, [isDesktopApp, nativeApp]);
 
   const fetchServerVersion = useCallback(async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      return null;
+      return { version: null as string | null, isDesktop: isDesktopApp };
     }
     const baseVersionUrl = buildApiUrl('/api/version');
     if (nativeApp && baseVersionUrl.startsWith('/')) {
-      return null;
+      return { version: null as string | null, isDesktop: false };
     }
     const separator = baseVersionUrl.includes('?') ? '&' : '?';
     const bustUrl = `${baseVersionUrl}${separator}_v=${Date.now()}`;
@@ -75,21 +262,30 @@ export function useAppUpdaterAndInstall() {
           'Cache-Control': 'no-cache',
         },
       });
-      if (!res.ok) return null;
-      const data = (await res.json()) as { version?: string; rawVersion?: string };
+      if (!res.ok) return { version: null as string | null, isDesktop: isDesktopApp };
+      const data = (await res.json()) as {
+        version?: string;
+        rawVersion?: string;
+        desktop?: boolean;
+      };
+      const localDesktop = Boolean(data?.desktop) && baseVersionUrl.startsWith('/');
+      if (localDesktop) {
+        setIsDesktopApp(true);
+        return { version: null as string | null, isDesktop: true };
+      }
       const resolved = data?.version || (data?.rawVersion ? `v${data.rawVersion}` : null);
       if (resolved) {
         setServerVersion(resolved);
-        return resolved;
+        return { version: resolved, isDesktop: false };
       }
-      return null;
+      return { version: null as string | null, isDesktop: false };
     } catch {
-      return null;
+      return { version: null as string | null, isDesktop: isDesktopApp };
     }
-  }, [nativeApp]);
+  }, [isDesktopApp, nativeApp]);
 
   useEffect(() => {
-    if (nativeApp) {
+    if (nativeApp || isDesktopApp) {
       return;
     }
     try {
@@ -117,65 +313,116 @@ export function useAppUpdaterAndInstall() {
     } catch {
       // Service worker unsupported or blocked in restricted context
     }
-  }, [nativeApp]);
+  }, [isDesktopApp, nativeApp]);
 
-  const checkForUpdates = useCallback(async () => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setCheckState('offline');
-      return;
-    }
+  const checkForUpdates = useCallback(
+    async (repoOverride?: string) => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setCheckState('offline');
+        return;
+      }
 
-    setCheckState('checking');
-    try {
-      let reg = registrationRef.current;
-      if (!reg && !nativeApp && 'serviceWorker' in navigator) {
-        reg = (await navigator.serviceWorker.getRegistration().catch(() => undefined)) ?? null;
-        if (reg) {
-          registrationRef.current = reg;
+      setCheckState('checking');
+      try {
+        let reg = registrationRef.current;
+        if (!reg && !nativeApp && !isDesktopApp && 'serviceWorker' in navigator) {
+          reg = (await navigator.serviceWorker.getRegistration().catch(() => undefined)) ?? null;
+          if (reg) {
+            registrationRef.current = reg;
+          }
         }
-      }
-      if (reg) {
-        await reg.update().catch(() => {});
-      }
-      const swWaiting = Boolean(reg?.waiting);
-      if (swWaiting) {
-        setNeedRefresh(true);
-      }
+        if (reg) {
+          await reg.update().catch(() => {});
+        }
+        const swWaiting = Boolean(reg?.waiting);
+        if (swWaiting) {
+          setNeedRefresh(true);
+        }
 
-      const remoteVer = await fetchServerVersion();
-      setLastCheckedAt(Date.now());
+        const effectiveRepoInput =
+          typeof repoOverride === 'string' ? repoOverride : githubRepo || loadGithubRepo();
 
-      const hasNewServerVer = isNewerVersion(remoteVer, APP_VERSION);
-      if (needRefresh || swWaiting || hasNewServerVer) {
-        setCheckState('update-available');
-        setDismissedBanner(false);
-      } else {
+        const [serverResult, ghResult] = await Promise.all([
+          fetchServerVersion(),
+          queryGithubUpdates(effectiveRepoInput, nativeApp, isDesktopApp),
+        ]);
+
+        if (ghResult.repo && ghResult.repo !== githubRepo) {
+          setGithubRepo(ghResult.repo);
+        }
+
+        setLastCheckedAt(Date.now());
+
+        const remoteVer = serverResult.version;
+        const ghVer = ghResult.version;
+        const bestRemoteVer =
+          ghVer && (!remoteVer || isNewerVersion(ghVer, remoteVer)) ? ghVer : remoteVer;
+
+        if (bestRemoteVer) {
+          setServerVersion(bestRemoteVer);
+        }
+
+        const hasNewServerVer = isNewerVersion(remoteVer, APP_VERSION);
+        const hasNewGithubVer = isNewerVersion(ghVer, APP_VERSION);
+
+        if (hasNewGithubVer && ghResult.downloadUrl) {
+          setRemoteReleaseUrl(ghResult.downloadUrl);
+        } else if (!hasNewGithubVer) {
+          setRemoteReleaseUrl(null);
+        }
+
+        if (needRefresh || swWaiting || hasNewServerVer || hasNewGithubVer) {
+          setCheckState('update-available');
+          setDismissedBanner(false);
+        } else if (
+          (nativeApp || serverResult.isDesktop) &&
+          !ghResult.repo &&
+          !remoteVer
+        ) {
+          setCheckState('needs-repo');
+        } else {
+          setCheckState('up-to-date');
+        }
+      } catch {
         setCheckState('up-to-date');
       }
-    } catch {
-      setCheckState('up-to-date');
-    }
-  }, [fetchServerVersion, nativeApp, needRefresh]);
+    },
+    [fetchServerVersion, githubRepo, isDesktopApp, nativeApp, needRefresh]
+  );
+
+  const updateGithubRepo = useCallback(
+    async (rawRepo: string) => {
+      const saved = saveGithubRepo(rawRepo);
+      setGithubRepo(saved);
+      await checkForUpdates(saved);
+      return saved;
+    },
+    [checkForUpdates]
+  );
 
   // Check for updates periodically & when app returns to foreground
   useEffect(() => {
-    fetchServerVersion();
+    void checkForUpdates();
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        checkForUpdates();
+        void checkForUpdates();
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     const interval = setInterval(() => {
-      checkForUpdates();
+      void checkForUpdates();
     }, 15 * 60 * 1000);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(interval);
     };
-  }, [checkForUpdates, fetchServerVersion]);
+  }, [checkForUpdates]);
 
   const applyUpdate = useCallback(async () => {
+    if (remoteReleaseUrl && !needRefresh) {
+      window.open(remoteReleaseUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
     if (isApplyingUpdate) return;
     setIsApplyingUpdate(true);
     try {
@@ -221,7 +468,7 @@ export function useAppUpdaterAndInstall() {
       // fallback to direct reload
     }
     window.location.reload();
-  }, [isApplyingUpdate, nativeApp, needRefresh]);
+  }, [isApplyingUpdate, nativeApp, needRefresh, remoteReleaseUrl]);
 
   const installApp = useCallback(async () => {
     if (!deferredPrompt) return false;
@@ -250,6 +497,10 @@ export function useAppUpdaterAndInstall() {
     setDismissedBanner,
     checkForUpdates,
     applyUpdate,
+    githubRepo,
+    updateGithubRepo,
+    remoteReleaseUrl,
+    isDesktopApp,
     isInstallable: !!deferredPrompt,
     isInstalled,
     isIOS,

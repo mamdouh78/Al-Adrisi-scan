@@ -1,9 +1,54 @@
 declare const __APP_VERSION__: string | undefined;
+declare const __GITHUB_REPO__: string | undefined;
 
 export const APP_VERSION =
   typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim()
     ? __APP_VERSION__
     : 'v1.4.0';
+
+export const DEFAULT_GITHUB_REPO =
+  typeof __GITHUB_REPO__ === 'string' ? __GITHUB_REPO__.trim() : '';
+
+const GITHUB_REPO_STORAGE_KEY = 'al_idrisi_github_repo_v1';
+
+export function normalizeGithubRepoSlug(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const withoutGit = trimmed.replace(/\.git$/i, '');
+  const ghMatch = withoutGit.match(/github\.com\/([^/\s]+\/[^/\s?#]+)/i);
+  if (ghMatch?.[1]) {
+    return ghMatch[1].replace(/\/+$/, '');
+  }
+  const slugMatch = withoutGit.match(/^([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)$/);
+  return slugMatch ? slugMatch[1] : '';
+}
+
+export function loadGithubRepo(): string {
+  try {
+    const saved = localStorage.getItem(GITHUB_REPO_STORAGE_KEY);
+    if (saved) {
+      const normalized = normalizeGithubRepoSlug(saved);
+      if (normalized) return normalized;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return normalizeGithubRepoSlug(DEFAULT_GITHUB_REPO);
+}
+
+export function saveGithubRepo(raw: string): string {
+  const normalized = normalizeGithubRepoSlug(raw);
+  try {
+    if (normalized) {
+      localStorage.setItem(GITHUB_REPO_STORAGE_KEY, normalized);
+    } else {
+      localStorage.removeItem(GITHUB_REPO_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return normalized;
+}
 
 export function parseSemverTuple(version: string): [number, number, number] {
   const cleaned = version.trim().replace(/^v/i, '').split(/[-+]/)[0] || '0.0.0';

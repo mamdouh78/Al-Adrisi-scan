@@ -114,6 +114,254 @@ if (fs.existsSync(manifestPath)) {
   console.log('Configured AndroidManifest.xml camera & storage permissions');
 }
 
+// 4b. Configure MainActivity.java so Google / Firebase Sign-In popups open inside the app cleanly
+const mainActivityDir = path.join(
+  androidDir,
+  'app',
+  'src',
+  'main',
+  'java',
+  'com',
+  'alidrisi',
+  'scan'
+);
+fs.mkdirSync(mainActivityDir, { recursive: true });
+const mainActivityPath = path.join(mainActivityDir, 'MainActivity.java');
+const mainActivityJava = `package com.alidrisi.scan;
+
+import android.app.Dialog;
+import android.content.Intent;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Message;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.webkit.CookieManager;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
+
+public class MainActivity extends BridgeActivity {
+
+    private static void cleanWebViewUserAgent(WebSettings settings) {
+        String ua = settings.getUserAgentString();
+        if (ua != null) {
+            String cleaned = ua
+                .replaceAll(";\\\\s*wv\\\\)", ")")
+                .replaceAll("\\\\bwv\\\\b", "")
+                .replaceAll("Version/\\\\S+\\\\s*", "")
+                .replaceAll("\\\\s{2,}", " ")
+                .trim();
+            settings.setUserAgentString(cleaned);
+        }
+    }
+
+    private static boolean isAuthOrInternalUrl(Uri uri) {
+        if (uri == null) {
+            return true;
+        }
+        String scheme = uri.getScheme();
+        if ("about".equalsIgnoreCase(scheme) || "data".equalsIgnoreCase(scheme) || "blob".equalsIgnoreCase(scheme)) {
+            return true;
+        }
+        String host = uri.getHost();
+        if (host == null) {
+            return false;
+        }
+        String lower = host.toLowerCase();
+        return lower.equals("localhost")
+            || lower.equals("127.0.0.1")
+            || lower.equals("accounts.google.com")
+            || lower.equals("apis.google.com")
+            || lower.equals("accounts.youtube.com")
+            || lower.endsWith(".google.com")
+            || lower.endsWith(".googleapis.com")
+            || lower.endsWith(".gstatic.com")
+            || lower.endsWith(".firebaseapp.com")
+            || lower.endsWith(".web.app");
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        if (this.bridge == null || this.bridge.getWebView() == null) {
+            return;
+        }
+
+        final WebView mainWebView = this.bridge.getWebView();
+        WebSettings mainSettings = mainWebView.getSettings();
+        cleanWebViewUserAgent(mainSettings);
+        mainSettings.setSupportMultipleWindows(true);
+        mainSettings.setJavaScriptCanOpenWindowsAutomatically(true);
+
+        final CookieManager cookieManager = CookieManager.getInstance();
+        cookieManager.setAcceptCookie(true);
+        cookieManager.setAcceptThirdPartyCookies(mainWebView, true);
+
+        mainWebView.setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
+            @Override
+            public boolean onCreateWindow(
+                WebView view,
+                boolean isDialog,
+                boolean isUserGesture,
+                Message resultMsg
+            ) {
+                if (resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) {
+                    return false;
+                }
+
+                WebView.HitTestResult hit = view.getHitTestResult();
+                if (hit != null) {
+                    int hitType = hit.getType();
+                    String extra = hit.getExtra();
+                    if (
+                        (hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                         hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) &&
+                        extra != null
+                    ) {
+                        Uri targetUri = Uri.parse(extra);
+                        if (!isAuthOrInternalUrl(targetUri)) {
+                            try {
+                                startActivity(new Intent(Intent.ACTION_VIEW, targetUri));
+                            } catch (Exception ignored) {
+                            }
+                            return false;
+                        }
+                    }
+                }
+
+                final Dialog authDialog = new Dialog(
+                    MainActivity.this,
+                    android.R.style.Theme_DeviceDefault_Light_NoActionBar
+                );
+                final WebView popupWebView = new WebView(MainActivity.this);
+                WebSettings popupSettings = popupWebView.getSettings();
+                popupSettings.setJavaScriptEnabled(true);
+                popupSettings.setDomStorageEnabled(true);
+                popupSettings.setDatabaseEnabled(true);
+                popupSettings.setSupportMultipleWindows(true);
+                popupSettings.setJavaScriptCanOpenWindowsAutomatically(true);
+                cleanWebViewUserAgent(popupSettings);
+                cookieManager.setAcceptThirdPartyCookies(popupWebView, true);
+
+                LinearLayout root = new LinearLayout(MainActivity.this);
+                root.setOrientation(LinearLayout.VERTICAL);
+                root.setBackgroundColor(Color.WHITE);
+
+                LinearLayout header = new LinearLayout(MainActivity.this);
+                header.setOrientation(LinearLayout.HORIZONTAL);
+                header.setBackgroundColor(Color.parseColor("#0B253C"));
+                header.setGravity(Gravity.CENTER_VERTICAL);
+                int padH = (int) TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP,
+                    14,
+                    getResources().getDisplayMetrics()
+                );
+                int padV = (int) TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP,
+                    10,
+                    getResources().getDisplayMetrics()
+                );
+                header.setPadding(padH, padV, padH, padV);
+
+                TextView titleView = new TextView(MainActivity.this);
+                titleView.setText("Google Sign-In · الإدريسي سكان");
+                titleView.setTextColor(Color.WHITE);
+                titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1.0f
+                );
+                header.addView(titleView, titleParams);
+
+                TextView closeBtn = new TextView(MainActivity.this);
+                closeBtn.setText("✕");
+                closeBtn.setTextColor(Color.WHITE);
+                closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+                closeBtn.setPadding(padH, 0, padH / 2, 0);
+                closeBtn.setOnClickListener(v -> authDialog.cancel());
+                header.addView(closeBtn);
+
+                root.addView(
+                    header,
+                    new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                );
+                root.addView(
+                    popupWebView,
+                    new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        0,
+                        1.0f
+                    )
+                );
+
+                authDialog.setContentView(root);
+                authDialog.setOnDismissListener(d -> {
+                    try {
+                        popupWebView.stopLoading();
+                        popupWebView.destroy();
+                    } catch (Exception ignored) {
+                    }
+                });
+
+                popupWebView.setWebChromeClient(new WebChromeClient() {
+                    @Override
+                    public void onCloseWindow(WebView window) {
+                        try {
+                            if (authDialog.isShowing()) {
+                                authDialog.dismiss();
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                });
+
+                popupWebView.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView wv, WebResourceRequest request) {
+                        Uri url = request != null ? request.getUrl() : null;
+                        if (url != null && !isAuthOrInternalUrl(url)) {
+                            try {
+                                if (authDialog.isShowing()) {
+                                    authDialog.dismiss();
+                                }
+                            } catch (Exception ignored) {
+                            }
+                            try {
+                                startActivity(new Intent(Intent.ACTION_VIEW, url));
+                            } catch (Exception ignored) {
+                            }
+                            return true;
+                        }
+                        return false;
+                    }
+                });
+
+                authDialog.show();
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(popupWebView);
+                resultMsg.sendToTarget();
+                return true;
+            }
+        });
+    }
+}
+`;
+fs.writeFileSync(mainActivityPath, mainActivityJava, 'utf-8');
+console.log('Configured MainActivity.java for in-app Google Auth popups');
+
 // 5. Copy Al-Idrisi Scan icons into Android mipmap & splash slots
 const resDir = path.join(androidDir, 'app', 'src', 'main', 'res');
 const icon192 = path.join(rootDir, 'public', 'pwa-192x192.png');

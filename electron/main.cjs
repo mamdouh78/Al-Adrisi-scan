@@ -40,6 +40,7 @@ async function startEmbeddedServer() {
         version: `v${rawVersion}`,
         rawVersion,
         appName: 'الإدريسي سكان',
+        desktop: true,
         serverTime: new Date().toISOString(),
       });
     } catch {
@@ -47,6 +48,7 @@ async function startEmbeddedServer() {
         version: 'v1.4.0',
         rawVersion: '1.4.0',
         appName: 'الإدريسي سكان',
+        desktop: true,
         serverTime: new Date().toISOString(),
       });
     }
@@ -300,17 +302,56 @@ async function startEmbeddedServer() {
   });
 
   return new Promise((resolve, reject) => {
-    const server = expressApp.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      if (addr && typeof addr === 'object') {
-        localServer = server;
-        resolve(`http://127.0.0.1:${addr.port}`);
-      } else {
-        reject(new Error('Failed to bind local desktop server port'));
-      }
-    });
-    server.on('error', reject);
+    const bindPort = (portToTry, allowFallback) => {
+      const server = expressApp.listen(portToTry, 'localhost', () => {
+        const addr = server.address();
+        if (addr && typeof addr === 'object') {
+          localServer = server;
+          resolve(`http://localhost:${addr.port}`);
+        } else {
+          reject(new Error('Failed to bind local desktop server port'));
+        }
+      });
+      server.once('error', (err) => {
+        if (allowFallback && err && err.code === 'EADDRINUSE') {
+          bindPort(0, false);
+        } else {
+          reject(err);
+        }
+      });
+    };
+    bindPort(18421, true);
   });
+}
+
+function isAuthOrInternalPopupUrl(rawUrl) {
+  if (!rawUrl || rawUrl === 'about:blank' || rawUrl.startsWith('about:')) {
+    return true;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    if (parsed.protocol === 'https:') {
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === 'accounts.google.com' ||
+        host === 'apis.google.com' ||
+        host === 'accounts.youtube.com' ||
+        host.endsWith('.firebaseapp.com') ||
+        host.endsWith('.web.app')
+      ) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 function createMainWindow(startUrl) {
@@ -342,14 +383,35 @@ function createMainWindow(startUrl) {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (
-      url.startsWith('https://accounts.google.com') ||
-      url.startsWith('http://127.0.0.1:')
-    ) {
-      return { action: 'allow' };
+    if (isAuthOrInternalPopupUrl(url)) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 520,
+          height: 680,
+          autoHideMenuBar: true,
+          backgroundColor: '#ffffff',
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: false,
+          },
+        },
+      };
     }
     shell.openExternal(url);
     return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('did-create-window', (childWindow) => {
+    childWindow.setMenuBarVisibility(false);
+    childWindow.webContents.setWindowOpenHandler(({ url }) => {
+      if (isAuthOrInternalPopupUrl(url)) {
+        return { action: 'allow' };
+      }
+      shell.openExternal(url);
+      return { action: 'deny' };
+    });
   });
 
   mainWindow.loadURL(startUrl);
@@ -374,6 +436,13 @@ if (!gotSingleInstanceLock) {
       app.setAppUserModelId('com.alidrisi.scan');
     }
     loadDesktopEnv();
+
+    // Strip Electron/App tokens from User-Agent so Google OAuth never blocks sign-in popups
+    const cleanUserAgent = session.defaultSession
+      .getUserAgent()
+      .replace(/\sElectron\/[^\s]+/gi, '')
+      .replace(/\sAl-Idrisi[^\s]*/gi, '');
+    session.defaultSession.setUserAgent(cleanUserAgent);
 
     session.defaultSession.setPermissionRequestHandler(
       (_webContents, permission, callback) => {

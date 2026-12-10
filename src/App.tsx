@@ -2280,7 +2280,13 @@ export default function App() {
                 onClick={appUpdater.applyUpdate}
                 className="min-h-[36px] px-3 py-1 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold transition-colors cursor-pointer"
               >
-                {isRtl ? 'تحديث الآن' : 'Update Now'}
+                {appUpdater.remoteReleaseUrl
+                  ? isRtl
+                    ? 'تحميل التحديث'
+                    : 'Download Update'
+                  : isRtl
+                    ? 'تحديث الآن'
+                    : 'Update Now'}
               </button>
               <button
                 type="button"
@@ -2429,8 +2435,11 @@ export default function App() {
             isInstallable={appUpdater.isInstallable}
             isInstalled={appUpdater.isInstalled}
             isIOS={appUpdater.isIOS}
-            onCheckForUpdates={appUpdater.checkForUpdates}
+            githubRepo={appUpdater.githubRepo}
+            remoteReleaseUrl={appUpdater.remoteReleaseUrl}
+            onCheckForUpdates={() => appUpdater.checkForUpdates()}
             onApplyUpdate={appUpdater.applyUpdate}
+            onSaveGithubRepo={appUpdater.updateGithubRepo}
             onInstallApp={appUpdater.installApp}
             onOpenSyncSettings={() => openWorkspace('sync-settings')}
             onSyncAllQueued={syncAllQueued}

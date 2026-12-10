@@ -65,8 +65,11 @@ interface MeViewProps {
   isInstallable: boolean;
   isInstalled: boolean;
   isIOS: boolean;
+  githubRepo: string;
+  remoteReleaseUrl: string | null;
   onCheckForUpdates: () => Promise<void>;
   onApplyUpdate: () => Promise<void>;
+  onSaveGithubRepo: (repo: string) => Promise<string>;
   onInstallApp: () => Promise<boolean>;
   onOpenSyncSettings: () => void;
   onSyncAllQueued: () => Promise<void>;
@@ -103,8 +106,11 @@ export const MeView: React.FC<MeViewProps> = ({
   isInstallable,
   isInstalled,
   isIOS,
+  githubRepo,
+  remoteReleaseUrl,
   onCheckForUpdates,
   onApplyUpdate,
+  onSaveGithubRepo,
   onInstallApp,
   onOpenSyncSettings,
   onSyncAllQueued,
@@ -135,7 +141,13 @@ export const MeView: React.FC<MeViewProps> = ({
   const [showMoreSettings, setShowMoreSettings] = useState(false);
   const [apiBaseDraft, setApiBaseDraft] = useState(() => loadApiBaseUrl());
   const [apiBaseSaved, setApiBaseSaved] = useState(false);
+  const [githubRepoDraft, setGithubRepoDraft] = useState(githubRepo);
+  const [showGithubRepoEditor, setShowGithubRepoEditor] = useState(false);
   const [showIOSInstallGuide, setShowIOSInstallGuide] = useState(false);
+
+  useEffect(() => {
+    setGithubRepoDraft(githubRepo);
+  }, [githubRepo]);
 
   const updatesSectionRef = useRef<HTMLDivElement | null>(null);
   const aboutSectionRef = useRef<HTMLDivElement | null>(null);
@@ -398,8 +410,20 @@ export const MeView: React.FC<MeViewProps> = ({
             onClick={onApplyUpdate}
             className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
           >
-            <RefreshCw className="w-4 h-4" />
-            <span>{isRtl ? 'تحديث الآن' : 'Update Now'}</span>
+            {remoteReleaseUrl ? (
+              <Download className="w-4 h-4" />
+            ) : (
+              <RefreshCw className="w-4 h-4" />
+            )}
+            <span>
+              {remoteReleaseUrl
+                ? isRtl
+                  ? 'تحميل التحديث من GitHub'
+                  : 'Download from GitHub'
+                : isRtl
+                  ? 'تحديث الآن'
+                  : 'Update Now'}
+            </span>
           </button>
         </div>
       )}
@@ -696,11 +720,85 @@ export const MeView: React.FC<MeViewProps> = ({
           </div>
         )}
 
+        {updateCheckState === 'needs-repo' && !updateAvailable && (
+          <div className="px-3 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs font-medium space-y-1">
+            <p className="font-bold">
+              {isRtl
+                ? 'أدخل اسم أو رابط مستودع GitHub للتحقق من وجود تحديثات جديدة:'
+                : 'Enter your GitHub repository slug or URL to check for updates:'}
+            </p>
+            <p className="text-[11px] text-amber-800">
+              {isRtl
+                ? 'مثال: mamdouh78/Al-Idrisi-Scan (سيتم حفظه تلقائياً للفحص القادم).'
+                : 'Example: mamdouh78/Al-Idrisi-Scan (saved automatically for future checks).'}
+            </p>
+          </div>
+        )}
+
         {updateCheckState === 'offline' && (
           <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">
             {isRtl
               ? 'أنت غير متصل حالياً. يمكنك التحقق من التحديثات عند عودة الإنترنت.'
               : 'Currently offline. Connect to the internet to check for new versions.'}
+          </div>
+        )}
+
+        {(updateCheckState === 'needs-repo' || showGithubRepoEditor || githubRepo) && (
+          <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-slate-700">
+                {isRtl ? 'مستودع التحديثات على GitHub' : 'GitHub Updates Repository'}
+              </span>
+              {githubRepo && !showGithubRepoEditor && (
+                <button
+                  type="button"
+                  onClick={() => setShowGithubRepoEditor(true)}
+                  className="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer"
+                >
+                  {isRtl ? 'تغيير المستودع' : 'Change Repo'}
+                </button>
+              )}
+            </div>
+
+            {githubRepo && !showGithubRepoEditor ? (
+              <div className="flex items-center justify-between gap-2 text-xs font-mono-num text-slate-600" dir="ltr">
+                <span className="truncate">{githubRepo}</span>
+                <a
+                  href={`https://github.com/${githubRepo}/releases`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-teal-700 font-semibold flex items-center gap-1 shrink-0 hover:underline"
+                >
+                  <span>Releases</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+            ) : (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const saved = await onSaveGithubRepo(githubRepoDraft);
+                  setGithubRepoDraft(saved);
+                  if (saved) setShowGithubRepoEditor(false);
+                }}
+                className="flex flex-wrap sm:flex-nowrap items-center gap-2"
+              >
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={githubRepoDraft}
+                  onChange={(e) => setGithubRepoDraft(e.target.value)}
+                  placeholder="https://github.com/mamdouh78/..."
+                  className="flex-1 min-w-[180px] min-h-[38px] px-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
+                />
+                <button
+                  type="submit"
+                  className="min-h-[38px] px-3.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-bold cursor-pointer shrink-0"
+                >
+                  {isRtl ? 'حفظ وفحص' : 'Save & Check'}
+                </button>
+              </form>
+            )}
           </div>
         )}
 
@@ -726,6 +824,16 @@ export const MeView: React.FC<MeViewProps> = ({
                   : 'Check for Updates'}
             </span>
           </button>
+
+          {!githubRepo && updateCheckState !== 'needs-repo' && !showGithubRepoEditor && (
+            <button
+              type="button"
+              onClick={() => setShowGithubRepoEditor(true)}
+              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold cursor-pointer"
+            >
+              {isRtl ? 'ربط مستودع GitHub' : 'Link GitHub Repo'}
+            </button>
+          )}
 
           {!isInstalled && isInstallable && (
             <button

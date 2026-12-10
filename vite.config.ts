@@ -19,9 +19,16 @@ export default defineConfig(() => {
     // fallback to default version
   }
 
+  const githubRepo = (
+    process.env.VITE_GITHUB_REPO ||
+    process.env.GITHUB_REPOSITORY ||
+    ''
+  ).trim();
+
   return {
     define: {
       __APP_VERSION__: JSON.stringify(`v${pkgVersion.replace(/^v/, '')}`),
+      __GITHUB_REPO__: JSON.stringify(githubRepo),
     },
     plugins: [
       react(),
