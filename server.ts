@@ -73,8 +73,8 @@ async function startServer() {
       });
     } catch {
       res.json({
-        version: 'v1.4.1',
-        rawVersion: '1.4.1',
+        version: 'v1.6.0',
+        rawVersion: '1.6.0',
         appName: 'الإدريسي سكان',
         serverTime: new Date().toISOString(),
       });

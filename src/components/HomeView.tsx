@@ -237,10 +237,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
       />
 
       {/* Chic Hero Command Card (Midnight Navy -> Deep Jade with Warm Amber Glow) */}
-      <section className="hero-dark-surface relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0B253C] via-[#0E4D5D] to-[#0F766E] text-white p-5 sm:p-6 shadow-md border border-teal-900/30">
+      <section className="hero-dark-surface relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0B253C] via-[#0E4D5D] to-[#0F766E] text-white p-4 sm:p-6 shadow-md border border-teal-900/30 mt-1 sm:mt-0">
         <div className="pointer-events-none absolute -top-20 -end-16 w-64 h-64 rounded-full bg-amber-400/15 blur-3xl" />
         <div className="pointer-events-none absolute -bottom-24 -start-12 w-56 h-56 rounded-full bg-teal-300/15 blur-3xl" />
-        <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="relative flex flex-col gap-3.5">
           <div className="flex items-center gap-3.5 min-w-0">
             <img
               src={appIconUrl}
@@ -248,11 +248,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
               referrerPolicy="no-referrer"
               className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl object-cover border border-white/25 shadow-lg shrink-0"
             />
-            <div className="min-w-0 space-y-1">
-              <h1 className="text-lg sm:text-2xl font-display font-black tracking-tight text-white">
+            <div className="min-w-0 space-y-0.5 sm:space-y-1">
+              <h1 className="text-base sm:text-2xl font-display font-black tracking-tight text-white leading-snug">
                 {isRtl ? 'الإدريسي سكان — مسح ذكي فائق السرعة' : 'Al-Idrisi Scan — Fast Smart Scanner'}
               </h1>
-              <p className="text-xs sm:text-sm text-slate-100 leading-relaxed">
+              <p className="text-xs sm:text-sm text-slate-100 leading-relaxed line-clamp-2">
                 {isRtl
                   ? 'قص تلقائي للحواف، فلاتر احترافية، بطاقة 1:1، وتحويل مباشر إلى PDF و Word و Excel.'
                   : 'Auto edge crop, clean filters, 1:1 ID A4 layout, and instant PDF, Word & Excel export.'}
@@ -260,11 +260,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="grid grid-cols-2 gap-2 pt-1">
             <button
               type="button"
               onClick={onOpenCapture}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-extrabold flex items-center gap-2 shadow-sm transition-colors cursor-pointer"
+              className="min-h-[46px] px-3.5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
             >
               <Camera className="w-4 h-4 shrink-0" />
               <span>{isRtl ? 'التقاط مستند' : 'Scan Document'}</span>
@@ -272,7 +272,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <button
               type="button"
               onClick={() => photoInputRef.current?.click()}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white text-xs sm:text-sm font-bold flex items-center gap-2 backdrop-blur-sm transition-colors cursor-pointer"
+              className="min-h-[46px] px-3.5 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 backdrop-blur-sm transition-colors cursor-pointer"
             >
               <ImagePlus className="w-4 h-4 shrink-0" />
               <span>{isRtl ? 'استيراد صور' : 'Import Photos'}</span>

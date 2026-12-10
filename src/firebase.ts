@@ -10,6 +10,7 @@ import {
   getFirestore,
   initializeFirestore,
   limit,
+  memoryLocalCache,
   query,
   serverTimestamp,
   setDoc,
@@ -28,11 +29,22 @@ try {
     app,
     {
       experimentalForceLongPolling: true,
+      localCache: memoryLocalCache(),
     },
     firebaseConfig.firestoreDatabaseId
   );
 } catch {
-  dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  try {
+    dbInstance = initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
 }
 export const db = dbInstance;
 export const FIREBASE_OAUTH_CLIENT_ID = firebaseConfig.oAuthClientId || '';

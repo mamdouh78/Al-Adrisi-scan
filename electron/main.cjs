@@ -45,8 +45,8 @@ async function startEmbeddedServer() {
       });
     } catch {
       res.json({
-        version: 'v1.4.1',
-        rawVersion: '1.4.1',
+        version: 'v1.6.0',
+        rawVersion: '1.6.0',
         appName: 'الإدريسي سكان',
         desktop: true,
         serverTime: new Date().toISOString(),

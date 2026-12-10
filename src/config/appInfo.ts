@@ -4,10 +4,12 @@ declare const __GITHUB_REPO__: string | undefined;
 export const APP_VERSION =
   typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim()
     ? __APP_VERSION__
-    : 'v1.4.1';
+    : 'v1.6.0';
 
 export const DEFAULT_GITHUB_REPO =
-  typeof __GITHUB_REPO__ === 'string' ? __GITHUB_REPO__.trim() : '';
+  typeof __GITHUB_REPO__ === 'string' && __GITHUB_REPO__.trim()
+    ? __GITHUB_REPO__.trim()
+    : 'mamdouh78/Al-Idrisi-Scan';
 
 const GITHUB_REPO_STORAGE_KEY = 'al_idrisi_github_repo_v1';
 
