@@ -37,6 +37,7 @@
         "electron": "^21.4.4",
         "electron-builder": "^26.18.0",
         "esbuild": "^0.25.0",
+        "lightningcss": "^1.33.0",
         "tailwindcss": "^4.3.3",
         "tsx": "^4.21.0",
         "typescript": "^7.0.2",
