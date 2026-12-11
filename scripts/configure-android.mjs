@@ -13,7 +13,7 @@ if (!fs.existsSync(androidDir)) {
 }
 
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'));
-const rawVersion = String(pkg.version || '1.7.1').replace(/^v/, '');
+const rawVersion = String(pkg.version || '1.7.3').replace(/^v/, '');
 const [maj = 1, min = 7, pat = 0] = rawVersion.split('.').map((n) => parseInt(n, 10) || 0);
 const versionCode = maj * 10000 + min * 100 + pat;
 
@@ -100,6 +100,7 @@ if (fs.existsSync(manifestPath)) {
     '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
     '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
     '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />',
+    '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
   ];
 
   const missing = requiredPermissions.filter((perm) => !manifest.includes(perm));
@@ -111,10 +112,25 @@ if (fs.existsSync(manifestPath)) {
   }
 
   fs.writeFileSync(manifestPath, manifest, 'utf-8');
-  console.log('Configured AndroidManifest.xml camera & storage permissions');
+  console.log('Configured AndroidManifest.xml camera, storage & update permissions');
 }
 
-// 4b. Configure MainActivity.java so Google / Firebase Sign-In popups open inside the app cleanly
+// 4a. Ensure FileProvider paths cover cache, internal files, and external dirs for native share/print
+const xmlDir = path.join(androidDir, 'app', 'src', 'main', 'res', 'xml');
+fs.mkdirSync(xmlDir, { recursive: true });
+const filePathsXml = `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-path name="my_images" path="." />
+    <external-files-path name="my_external_files" path="." />
+    <external-cache-path name="my_external_cache" path="." />
+    <cache-path name="my_cache_images" path="." />
+    <files-path name="my_internal_files" path="." />
+</paths>
+`;
+fs.writeFileSync(path.join(xmlDir, 'file_paths.xml'), filePathsXml, 'utf-8');
+console.log('Configured res/xml/file_paths.xml for Android FileProvider sharing');
+
+// 4b. Configure MainActivity.java with Native Print, FileProvider Share, Downloads Save, External URL Opener & Google Auth popups
 const mainActivityDir = path.join(
   androidDir,
   'app',
@@ -130,15 +146,28 @@ const mainActivityPath = path.join(mainActivityDir, 'MainActivity.java');
 const mainActivityJava = `package com.alidrisi.scan;
 
 import android.app.Dialog;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Message;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintManager;
+import android.provider.MediaStore;
+import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -146,10 +175,17 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.util.Locale;
 
 public class MainActivity extends BridgeActivity {
+
+    private WebView activePrintWebView = null;
 
     private static void cleanWebViewUserAgent(WebSettings settings) {
         String ua = settings.getUserAgentString();
@@ -189,6 +225,245 @@ public class MainActivity extends BridgeActivity {
             || lower.endsWith(".web.app");
     }
 
+    private static String sanitizeFilename(String rawName) {
+        String base = rawName != null ? rawName.trim() : "";
+        if (base.isEmpty()) {
+            base = "al-idrisi-file";
+        }
+        String cleaned = base.replaceAll("[\\\\\\\\/:*?\\"<>|\\\\p{Cntrl}]", "_").trim();
+        return cleaned.isEmpty() ? "al-idrisi-file" : cleaned;
+    }
+
+    private static String resolveMimeType(String filename, String rawMime) {
+        if (rawMime != null && !rawMime.trim().isEmpty() && !rawMime.equalsIgnoreCase("application/octet-stream")) {
+            return rawMime.trim();
+        }
+        int dot = filename != null ? filename.lastIndexOf('.') : -1;
+        if (dot >= 0 && dot < filename.length() - 1) {
+            String ext = filename.substring(dot + 1).toLowerCase(Locale.ROOT);
+            if ("pdf".equals(ext)) return "application/pdf";
+            if ("docx".equals(ext)) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            if ("xlsx".equals(ext)) return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            if ("pptx".equals(ext)) return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+            if ("csv".equals(ext)) return "text/csv";
+            if ("jpg".equals(ext) || "jpeg".equals(ext)) return "image/jpeg";
+            if ("png".equals(ext)) return "image/png";
+            String mapped = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+            if (mapped != null && !mapped.isEmpty()) return mapped;
+        }
+        return "application/octet-stream";
+    }
+
+    private static byte[] decodeBase64Payload(String rawBase64) {
+        if (rawBase64 == null) {
+            return new byte[0];
+        }
+        String clean = rawBase64.trim();
+        int commaIdx = clean.indexOf(',');
+        if (commaIdx >= 0 && clean.substring(0, commaIdx).contains(";base64")) {
+            clean = clean.substring(commaIdx + 1);
+        }
+        return Base64.decode(clean, Base64.DEFAULT);
+    }
+
+    private class AlIdrisiNativeBridge {
+
+        @JavascriptInterface
+        public boolean printHtmlDocument(final String htmlContent, final String jobName) {
+            if (htmlContent == null || htmlContent.trim().isEmpty()) {
+                return false;
+            }
+            runOnUiThread(() -> {
+                try {
+                    if (activePrintWebView != null) {
+                        try {
+                            activePrintWebView.stopLoading();
+                            activePrintWebView.destroy();
+                        } catch (Exception ignored) {
+                        }
+                        activePrintWebView = null;
+                    }
+
+                    final WebView printWv = new WebView(MainActivity.this);
+                    WebSettings pSettings = printWv.getSettings();
+                    pSettings.setJavaScriptEnabled(false);
+                    pSettings.setAllowFileAccess(true);
+                    pSettings.setBuiltInZoomControls(false);
+
+                    final boolean[] started = new boolean[] { false };
+                    printWv.setWebViewClient(new WebViewClient() {
+                        @Override
+                        public void onPageFinished(WebView view, String url) {
+                            if (started[0]) return;
+                            started[0] = true;
+                            view.postDelayed(() -> {
+                                try {
+                                    PrintManager printManager = (PrintManager) MainActivity.this.getSystemService(Context.PRINT_SERVICE);
+                                    if (printManager != null) {
+                                        String safeJob = (jobName != null && !jobName.trim().isEmpty())
+                                            ? jobName.trim()
+                                            : "Al-Idrisi Scan";
+                                        PrintDocumentAdapter adapter = view.createPrintDocumentAdapter(safeJob);
+                                        PrintAttributes attrs = new PrintAttributes.Builder()
+                                            .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                                            .build();
+                                        printManager.print(safeJob, adapter, attrs);
+                                    }
+                                } catch (Exception ignored) {
+                                }
+                            }, 90);
+                        }
+                    });
+
+                    activePrintWebView = printWv;
+                    printWv.loadDataWithBaseURL("https://localhost/", htmlContent, "text/html", "UTF-8", null);
+                } catch (Exception ignored) {
+                }
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean shareBase64File(final String base64Data, final String filename, final String mimeType, final String title) {
+            try {
+                final byte[] bytes = decodeBase64Payload(base64Data);
+                if (bytes.length == 0) {
+                    return false;
+                }
+                final String safeName = sanitizeFilename(filename);
+                final String safeMime = resolveMimeType(safeName, mimeType);
+                final String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : safeName;
+
+                File sharedDir = new File(getCacheDir(), "shared");
+                if (!sharedDir.exists()) {
+                    sharedDir.mkdirs();
+                } else {
+                    File[] oldFiles = sharedDir.listFiles();
+                    if (oldFiles != null) {
+                        long cutoff = System.currentTimeMillis() - 86400000L;
+                        for (File f : oldFiles) {
+                            if (f.lastModified() < cutoff) {
+                                f.delete();
+                            }
+                        }
+                    }
+                }
+
+                File outFile = new File(sharedDir, safeName);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(bytes);
+                    fos.flush();
+                }
+
+                final Uri contentUri = FileProvider.getUriForFile(
+                    MainActivity.this,
+                    getPackageName() + ".fileprovider",
+                    outFile
+                );
+
+                runOnUiThread(() -> {
+                    try {
+                        Intent shareIntent = new Intent(Intent.ACTION_SEND);
+                        shareIntent.setType(safeMime);
+                        shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+                        shareIntent.putExtra(Intent.EXTRA_SUBJECT, safeTitle);
+                        shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+                        Intent chooser = Intent.createChooser(shareIntent, safeTitle);
+                        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivity(chooser);
+                    } catch (Exception ignored) {
+                    }
+                });
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public String saveBase64File(final String base64Data, final String filename, final String mimeType) {
+            try {
+                final byte[] bytes = decodeBase64Payload(base64Data);
+                if (bytes.length == 0) {
+                    return "error:empty";
+                }
+                final String safeName = sanitizeFilename(filename);
+                final String safeMime = resolveMimeType(safeName, mimeType);
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentResolver resolver = getContentResolver();
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                    values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
+                    values.put(
+                        MediaStore.Downloads.RELATIVE_PATH,
+                        Environment.DIRECTORY_DOWNLOADS + "/Al-Idrisi-Scan"
+                    );
+                    values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+                    Uri itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (itemUri != null) {
+                        try (OutputStream os = resolver.openOutputStream(itemUri)) {
+                            if (os != null) {
+                                os.write(bytes);
+                                os.flush();
+                            }
+                        }
+                        ContentValues doneValues = new ContentValues();
+                        doneValues.put(MediaStore.Downloads.IS_PENDING, 0);
+                        resolver.update(itemUri, doneValues, null, null);
+                        return "saved:" + safeName;
+                    }
+                } else {
+                    File publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                    File targetDir = new File(publicDownloads, "Al-Idrisi-Scan");
+                    if (!targetDir.exists()) {
+                        targetDir.mkdirs();
+                    }
+                    File outFile = new File(targetDir, safeName);
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        fos.write(bytes);
+                        fos.flush();
+                    }
+                    MediaScannerConnection.scanFile(
+                        MainActivity.this,
+                        new String[] { outFile.getAbsolutePath() },
+                        new String[] { safeMime },
+                        null
+                    );
+                    return "saved:" + safeName;
+                }
+            } catch (Exception ignored) {
+            }
+
+            // Fallback to native Share sheet if direct Downloads save isn't permitted
+            if (shareBase64File(base64Data, filename, mimeType, filename)) {
+                return "shared:" + sanitizeFilename(filename);
+            }
+            return "error:failed";
+        }
+
+        @JavascriptInterface
+        public boolean openExternalUrl(final String url) {
+            if (url == null || url.trim().isEmpty()) {
+                return false;
+            }
+            final String clean = url.trim();
+            if (!clean.startsWith("https://") && !clean.startsWith("http://")) {
+                return false;
+            }
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(clean));
+                    startActivity(intent);
+                } catch (Exception ignored) {
+                }
+            });
+            return true;
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -205,6 +480,17 @@ public class MainActivity extends BridgeActivity {
         final CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(true);
         cookieManager.setAcceptThirdPartyCookies(mainWebView, true);
+
+        mainWebView.addJavascriptInterface(new AlIdrisiNativeBridge(), "AlIdrisiAndroid");
+
+        mainWebView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
+            if (url != null && (url.startsWith("https://") || url.startsWith("http://"))) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                } catch (Exception ignored) {
+                }
+            }
+        });
 
         mainWebView.setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
             @Override
@@ -357,10 +643,23 @@ public class MainActivity extends BridgeActivity {
             }
         });
     }
+
+    @Override
+    public void onDestroy() {
+        if (activePrintWebView != null) {
+            try {
+                activePrintWebView.stopLoading();
+                activePrintWebView.destroy();
+            } catch (Exception ignored) {
+            }
+            activePrintWebView = null;
+        }
+        super.onDestroy();
+    }
 }
 `;
 fs.writeFileSync(mainActivityPath, mainActivityJava, 'utf-8');
-console.log('Configured MainActivity.java for in-app Google Auth popups');
+console.log('Configured MainActivity.java with native Android print, share, download, external links & Google Auth popups');
 
 // 5. Copy Al-Idrisi Scan icons into Android mipmap & splash slots
 const resDir = path.join(androidDir, 'app', 'src', 'main', 'res');

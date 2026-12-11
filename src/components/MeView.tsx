@@ -42,6 +42,7 @@ import {
 } from '../types';
 import { formatBytes } from '../utils/exportUtils';
 import { loadApiBaseUrl, saveApiBaseUrl } from '../config/apiBase';
+import { hasAndroidNativeBridge, openExternalUrl } from '../utils/nativeBridge';
 import { BrandLogo } from './BrandLogo';
 
 const NICKNAME_STORAGE_KEY = 'al_idrisi_user_nickname_v1';
@@ -756,6 +757,14 @@ export const MeView: React.FC<MeViewProps> = ({
           </div>
         )}
 
+        {updateCheckState === 'check-failed' && !updateAvailable && (
+          <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">
+            {isRtl
+              ? 'تعذر الوصول إلى خادم التحديثات حالياً. تأكد من الاتصال بالإنترنت أو اضغط "تحديث قسري" لفتح صفحة الإصدارات مباشرة.'
+              : 'Could not reach the update server right now. Check your connection or tap Force Refresh to open the Releases page.'}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -879,6 +888,12 @@ export const MeView: React.FC<MeViewProps> = ({
           href={rafiqQuranUrl}
           target="_blank"
           rel="noopener noreferrer"
+          onClick={(e) => {
+            if (hasAndroidNativeBridge()) {
+              e.preventDefault();
+              openExternalUrl(rafiqQuranUrl);
+            }
+          }}
           className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors"
         >
           <Download className="w-4 h-4 shrink-0" />
@@ -915,6 +930,12 @@ export const MeView: React.FC<MeViewProps> = ({
           href={AL_IDRISI_FACEBOOK_URL}
           target="_blank"
           rel="noopener noreferrer"
+          onClick={(e) => {
+            if (hasAndroidNativeBridge()) {
+              e.preventDefault();
+              openExternalUrl(AL_IDRISI_FACEBOOK_URL);
+            }
+          }}
           className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-white hover:bg-blue-50 text-[#0B253C] text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors"
         >
           <ExternalLink className="w-4 h-4 shrink-0 text-[#1877F2]" />

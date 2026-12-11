@@ -64,7 +64,7 @@ async function startServer() {
     try {
       const pkgPath = path.resolve(__dirname, 'package.json');
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
-      const rawVersion = String(pkg.version || '1.7.1').replace(/^v/, '');
+      const rawVersion = String(pkg.version || '1.7.3').replace(/^v/, '');
       res.json({
         version: `v${rawVersion}`,
         rawVersion,
@@ -73,8 +73,8 @@ async function startServer() {
       });
     } catch {
       res.json({
-        version: 'v1.7.1',
-        rawVersion: '1.7.1',
+        version: 'v1.7.3',
+        rawVersion: '1.7.3',
         appName: 'الإدريسي سكان',
         serverTime: new Date().toISOString(),
       });

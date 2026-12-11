@@ -19,6 +19,7 @@ import {
   shareBlobOrDownload,
   triggerBlobDownload,
 } from '../utils/exportUtils';
+import { hasAndroidNativeBridge, nativePrintHtml } from '../utils/nativeBridge';
 
 export interface PrintablePageItem {
   id: string;
@@ -186,6 +187,13 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 <body>${pagesHtml}</body>
 </html>`;
 
+      if (hasAndroidNativeBridge()) {
+        const printedNatively = nativePrintHtml(htmlDoc, title);
+        if (printedNatively) {
+          return;
+        }
+      }
+
       let beforePrintFired = false;
       const onBeforePrint = () => {
         beforePrintFired = true;
@@ -199,10 +207,28 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           const onLoaded = () => resolve();
           iframe.onload = onLoaded;
           iframe.srcdoc = htmlDoc;
-          setTimeout(resolve, 350);
+          setTimeout(resolve, 450);
         });
 
         try {
+          const doc = iframe.contentDocument;
+          if (doc && doc.images.length > 0) {
+            await Promise.all(
+              Array.from(doc.images).map(
+                (im) =>
+                  new Promise<void>((resolve) => {
+                    if (im.complete) {
+                      resolve();
+                      return;
+                    }
+                    im.addEventListener('load', () => resolve(), { once: true });
+                    im.addEventListener('error', () => resolve(), { once: true });
+                    setTimeout(resolve, 600);
+                  })
+              )
+            );
+          }
+
           const win = iframe.contentWindow;
           if (win) {
             win.addEventListener('beforeprint', onBeforePrint, { once: true });
@@ -226,8 +252,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         if (!beforePrintFired && dt1 < 35) {
           setSandboxNotice(
             isRtl
-              ? 'النافذة الحالية (معاينة أو تطبيق مدمج) تمنع فتح مربع الطباعة المباشر تلقائياً. اضغط "طباعة / فتح PDF للطابعة" لإرسال الصفحات للطابعة فوراً.'
-              : 'This embedded preview or WebView blocks native print dialogs. Tap "Print / Open PDF" below to send pages directly to any printer.'
+              ? 'النافذة الحالية (معاينة أو تطبيق مدمج) تمنع فتح مربع الطباعة المباشر تلقائياً. اضغط "طباعة / مشاركة PDF" لإرسال الصفحات للطابعة فوراً.'
+              : 'This embedded preview or WebView blocks native print dialogs. Tap "Print / Share PDF" below to send pages directly to any printer.'
           );
         }
       }
@@ -274,11 +300,11 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 no-print">
-      {/* Hidden isolated iframe for clean printing */}
+      {/* Offscreen isolated iframe for clean printing (not display:none so browsers render pages) */}
       <iframe
         ref={printFrameRef}
         title="Al-Idrisi Print Frame"
-        className="hidden"
+        className="fixed -left-[9999px] top-0 w-[210mm] h-[297mm] opacity-0 pointer-events-none border-0"
         aria-hidden="true"
       />
 

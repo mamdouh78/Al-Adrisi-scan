@@ -233,6 +233,26 @@ export default function App() {
     }, 3200);
   }, []);
 
+  useEffect(() => {
+    const onFileFeedback = (e: Event) => {
+      const detail = (e as CustomEvent<{ status?: string; filename?: string }>).detail;
+      if (!detail?.status) return;
+      if (detail.status === 'saved') {
+        showNotice(
+          lang === 'ar'
+            ? `تم حفظ الملف (${detail.filename || ''}) في مجلد التنزيلات (Downloads/Al-Idrisi-Scan)`
+            : `Saved (${detail.filename || 'file'}) to Downloads/Al-Idrisi-Scan`
+        );
+      } else if (detail.status === 'shared') {
+        showNotice(
+          lang === 'ar' ? 'تم تجهيز الملف للمشاركة والحفظ' : 'Prepared file for sharing/saving'
+        );
+      }
+    };
+    window.addEventListener('idrisi-file-feedback', onFileFeedback);
+    return () => window.removeEventListener('idrisi-file-feedback', onFileFeedback);
+  }, [lang, showNotice]);
+
   const buildDefaultBatchName = useCallback(
     (prefix?: string) => {
       if (prefix && prefix.trim()) return prefix.trim();

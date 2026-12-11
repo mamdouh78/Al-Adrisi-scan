@@ -17,6 +17,11 @@ import {
 import PptxGenJS from 'pptxgenjs';
 import { CardA4Config, CompressionLevel, ScannedPage } from '../types';
 import { loadImage } from './imageProcessing';
+import {
+  hasAndroidNativeBridge,
+  nativeSaveBlob,
+  nativeShareBlob,
+} from './nativeBridge';
 
 export const A4_WIDTH_MM = 210;
 export const A4_HEIGHT_MM = 297;
@@ -266,14 +271,28 @@ export function formatBytes(bytes: number): string {
 }
 
 export function triggerBlobDownload(blob: Blob, filename: string): void {
+  if (hasAndroidNativeBridge()) {
+    void nativeSaveBlob(blob, filename).then((status) => {
+      if (typeof window !== 'undefined' && status) {
+        window.dispatchEvent(
+          new CustomEvent('idrisi-file-feedback', {
+            detail: { status, filename },
+          })
+        );
+      }
+    });
+    return;
+  }
+
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
 function dataUrlToUint8Array(dataUrl: string): { bytes: Uint8Array; type: 'jpg' | 'png' } | null {
@@ -640,6 +659,13 @@ export async function shareBlobOrDownload(
   filename: string,
   title = 'الإدريسي سكان'
 ): Promise<'shared' | 'downloaded'> {
+  if (hasAndroidNativeBridge()) {
+    const sharedNatively = await nativeShareBlob(blob, filename, title);
+    if (sharedNatively) {
+      return 'shared';
+    }
+  }
+
   try {
     const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
     if (
@@ -651,7 +677,10 @@ export async function shareBlobOrDownload(
       await navigator.share({ files: [file], title });
       return 'shared';
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return 'shared';
+    }
     // Fallback to direct download below
   }
   triggerBlobDownload(blob, filename);

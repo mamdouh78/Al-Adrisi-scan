@@ -8,6 +8,7 @@ import {
   saveGithubRepo,
 } from '../config/appInfo';
 import { buildApiUrl, isCapacitorNative } from '../config/apiBase';
+import { openExternalUrl } from '../utils/nativeBridge';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -20,6 +21,7 @@ export type UpdateCheckState =
   | 'up-to-date'
   | 'update-available'
   | 'needs-repo'
+  | 'check-failed'
   | 'offline';
 
 interface GithubAsset {
@@ -29,6 +31,7 @@ interface GithubAsset {
 
 interface GithubReleasePayload {
   tag_name?: string;
+  name?: string;
   html_url?: string;
   assets?: GithubAsset[];
 }
@@ -117,6 +120,30 @@ async function queryGithubUpdates(
   let releaseVersion: string | null = null;
   let releaseDownloadUrl: string | null = null;
   let releasePageUrl: string | null = null;
+  let rollingAssetUrl: string | null = null;
+  let rollingReleaseVersion: string | null = null;
+
+  const pickAssetFromPayload = (data: GithubReleasePayload): string | null => {
+    if (!Array.isArray(data?.assets)) return null;
+    if (preferApk) {
+      const releaseApk = data.assets.find((a) =>
+        a.name?.toLowerCase().endsWith('-release.apk')
+      );
+      const anyApk = data.assets.find((a) => a.name?.toLowerCase().endsWith('.apk'));
+      return releaseApk?.browser_download_url || anyApk?.browser_download_url || null;
+    }
+    if (preferExe) {
+      const exeAsset = data.assets.find((a) => a.name?.toLowerCase().endsWith('.exe'));
+      return exeAsset?.browser_download_url || null;
+    }
+    return null;
+  };
+
+  const extractVersionFromString = (raw?: string): string | null => {
+    if (!raw) return null;
+    const match = raw.match(/v?(\d+\.\d+\.\d+)/i);
+    return match ? `v${match[1]}` : null;
+  };
 
   const releasePromise = fetchWithTimeout(
     `https://api.github.com/repos/${repo}/releases/latest`,
@@ -125,26 +152,25 @@ async function queryGithubUpdates(
     .then(async (res) => {
       if (!res.ok) return;
       const data = (await res.json()) as GithubReleasePayload;
-      if (data?.tag_name) {
-        const cleanTag = data.tag_name.trim();
-        releaseVersion = cleanTag.startsWith('v') ? cleanTag : `v${cleanTag}`;
-      }
+      releaseVersion =
+        extractVersionFromString(data?.tag_name) || extractVersionFromString(data?.name);
       if (data?.html_url) {
         releasePageUrl = data.html_url;
       }
-      if (Array.isArray(data?.assets)) {
-        if (preferApk) {
-          const releaseApk = data.assets.find((a) =>
-            a.name?.toLowerCase().endsWith('-release.apk')
-          );
-          const anyApk = data.assets.find((a) => a.name?.toLowerCase().endsWith('.apk'));
-          releaseDownloadUrl =
-            releaseApk?.browser_download_url || anyApk?.browser_download_url || null;
-        } else if (preferExe) {
-          const exeAsset = data.assets.find((a) => a.name?.toLowerCase().endsWith('.exe'));
-          releaseDownloadUrl = exeAsset?.browser_download_url || null;
-        }
-      }
+      releaseDownloadUrl = pickAssetFromPayload(data);
+    })
+    .catch(() => {});
+
+  const rollingPromise = fetchWithTimeout(
+    `https://api.github.com/repos/${repo}/releases/tags/latest`,
+    6500
+  )
+    .then(async (res) => {
+      if (!res.ok) return;
+      const data = (await res.json()) as GithubReleasePayload;
+      rollingReleaseVersion =
+        extractVersionFromString(data?.name) || extractVersionFromString(data?.tag_name);
+      rollingAssetUrl = pickAssetFromPayload(data) || data?.html_url || null;
     })
     .catch(() => {});
 
@@ -169,21 +195,29 @@ async function queryGithubUpdates(
     }
   })();
 
-  await Promise.all([releasePromise, branchPromise]);
+  await Promise.all([releasePromise, rollingPromise, branchPromise]);
 
   let bestVersion: string | null = releaseVersion;
   let bestUrl: string | null = releaseDownloadUrl || releasePageUrl;
 
+  if (rollingReleaseVersion && (!bestVersion || isNewerVersion(rollingReleaseVersion, bestVersion))) {
+    bestVersion = rollingReleaseVersion;
+    if (rollingAssetUrl) {
+      bestUrl = rollingAssetUrl;
+    }
+  }
+
   if (branchVersion && (!bestVersion || isNewerVersion(branchVersion, bestVersion))) {
     bestVersion = branchVersion;
-    // If branch package.json is newer than the latest tagged Release, point to Actions / Releases
-    if (!releaseVersion || isNewerVersion(branchVersion, releaseVersion)) {
-      bestUrl = `https://github.com/${repo}/actions`;
+    if (rollingAssetUrl && (!rollingReleaseVersion || !isNewerVersion(branchVersion, rollingReleaseVersion))) {
+      bestUrl = rollingAssetUrl;
+    } else if (!releaseVersion || isNewerVersion(branchVersion, releaseVersion)) {
+      bestUrl = rollingAssetUrl || `https://github.com/${repo}/releases`;
     }
   }
 
   if (!bestUrl && bestVersion) {
-    bestUrl = `https://github.com/${repo}/releases`;
+    bestUrl = rollingAssetUrl || `https://github.com/${repo}/releases`;
   }
 
   return {
@@ -380,11 +414,13 @@ export function useAppUpdaterAndInstall() {
           !remoteVer
         ) {
           setCheckState('needs-repo');
+        } else if (!remoteVer && !ghVer && !swWaiting) {
+          setCheckState('check-failed');
         } else {
           setCheckState('up-to-date');
         }
       } catch {
-        setCheckState('up-to-date');
+        setCheckState('check-failed');
       }
     },
     [fetchServerVersion, githubRepo, isDesktopApp, nativeApp, needRefresh]
@@ -420,14 +456,25 @@ export function useAppUpdaterAndInstall() {
 
   const applyUpdate = useCallback(
     async (forceReload = false) => {
-      if (!forceReload && (nativeApp || isDesktopApp) && remoteReleaseUrl) {
-        const link = document.createElement('a');
-        link.href = remoteReleaseUrl;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
+      if (nativeApp || isDesktopApp) {
+        if (remoteReleaseUrl) {
+          openExternalUrl(remoteReleaseUrl);
+          return;
+        }
+        const effectiveRepo = normalizeGithubRepoSlug(githubRepo || loadGithubRepo());
+        if (forceReload) {
+          setIsApplyingUpdate(true);
+          try {
+            await checkForUpdates(effectiveRepo);
+            if (effectiveRepo) {
+              openExternalUrl(`https://github.com/${effectiveRepo}/releases`);
+            }
+          } finally {
+            setIsApplyingUpdate(false);
+          }
+          return;
+        }
+        await checkForUpdates(effectiveRepo);
         return;
       }
       if (isApplyingUpdate) return;
@@ -497,7 +544,15 @@ export function useAppUpdaterAndInstall() {
         window.location.reload();
       }
     },
-    [isApplyingUpdate, isDesktopApp, nativeApp, needRefresh, remoteReleaseUrl]
+    [
+      checkForUpdates,
+      githubRepo,
+      isApplyingUpdate,
+      isDesktopApp,
+      nativeApp,
+      needRefresh,
+      remoteReleaseUrl,
+    ]
   );
 
   const installApp = useCallback(async () => {

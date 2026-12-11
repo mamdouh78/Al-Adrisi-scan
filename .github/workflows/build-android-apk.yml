@@ -52,6 +52,12 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-gradle-
 
+      - name: Cache Android debug signing keystore (keeps APK upgrades compatible)
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: al-idrisi-debug-keystore-v1
+
       - name: Setup Android SDK
         run: |
           mkdir -p $HOME/android-sdk/cmdline-tools
@@ -173,10 +179,13 @@ jobs:
       - name: Package output APK artifacts
         run: |
           APP_VER=$(node -p "require('./package.json').version")
+          echo "APP_VER=${APP_VER}" >> $GITHUB_ENV
           mkdir -p dist-apk
           cp android/app/build/outputs/apk/debug/app-debug.apk "dist-apk/al-idrisi-scan-v${APP_VER}-debug.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "dist-apk/al-idrisi-scan-latest-debug.apk"
           if [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
             cp android/app/build/outputs/apk/release/app-release.apk "dist-apk/al-idrisi-scan-v${APP_VER}-release.apk"
+            cp android/app/build/outputs/apk/release/app-release.apk "dist-apk/al-idrisi-scan-latest-release.apk"
           fi
           ls -lh dist-apk/
 
@@ -192,3 +201,19 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist-apk/*.apk
+
+      - name: Update rolling latest GitHub Release (for direct in-app APK updates)
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "Al-Idrisi Scan v${{ env.APP_VER }}"
+          body: "Latest automated Android APK build (v${{ env.APP_VER }}) from main branch."
+          prerelease: true
+          make_latest: true
+          files: |
+            dist-apk/al-idrisi-scan-latest-debug.apk
+            dist-apk/al-idrisi-scan-v*-debug.apk
+            dist-apk/al-idrisi-scan-latest-release.apk
+            dist-apk/al-idrisi-scan-v*-release.apk
+          fail_on_unmatched_files: false
