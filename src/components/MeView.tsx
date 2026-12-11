@@ -59,6 +59,7 @@ interface MeViewProps {
   currentVersion: string;
   latestVersion: string;
   updateAvailable: boolean;
+  isApplyingUpdate?: boolean;
   offlineReady: boolean;
   updateCheckState: UpdateCheckState;
   lastCheckedAt: number | null;
@@ -68,7 +69,7 @@ interface MeViewProps {
   githubRepo: string;
   remoteReleaseUrl: string | null;
   onCheckForUpdates: () => Promise<void>;
-  onApplyUpdate: () => Promise<void>;
+  onApplyUpdate: (forceReload?: boolean) => Promise<void>;
   onSaveGithubRepo: (repo: string) => Promise<string>;
   onInstallApp: () => Promise<boolean>;
   onOpenSyncSettings: () => void;
@@ -100,6 +101,7 @@ export const MeView: React.FC<MeViewProps> = ({
   currentVersion,
   latestVersion,
   updateAvailable,
+  isApplyingUpdate = false,
   offlineReady,
   updateCheckState,
   lastCheckedAt,
@@ -401,22 +403,27 @@ export const MeView: React.FC<MeViewProps> = ({
           </div>
           <button
             type="button"
-            onClick={onApplyUpdate}
-            className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            disabled={isApplyingUpdate}
+            onClick={() => void onApplyUpdate(false)}
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
           >
             {remoteReleaseUrl ? (
               <Download className="w-4 h-4" />
             ) : (
-              <RefreshCw className="w-4 h-4" />
+              <RefreshCw className={`w-4 h-4 ${isApplyingUpdate ? 'animate-spin' : ''}`} />
             )}
             <span>
-              {remoteReleaseUrl
+              {isApplyingUpdate
                 ? isRtl
-                  ? 'تحميل التحديث من GitHub'
-                  : 'Download from GitHub'
-                : isRtl
-                  ? 'تحديث الآن'
-                  : 'Update Now'}
+                  ? 'جاري التحديث...'
+                  : 'Updating...'
+                : remoteReleaseUrl
+                  ? isRtl
+                    ? 'تحميل التحديث من GitHub'
+                    : 'Download from GitHub'
+                  : isRtl
+                    ? 'تحديث الآن'
+                    : 'Update Now'}
             </span>
           </button>
         </div>
@@ -703,6 +710,33 @@ export const MeView: React.FC<MeViewProps> = ({
           )}
         </div>
 
+        {updateAvailable && (
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2.5">
+            <span className="text-xs font-bold text-amber-950">
+              {isRtl
+                ? `يتوفر تحديث جديد (${latestVersion}) جاهز للتثبيت الآن`
+                : `New update (${latestVersion}) is ready to install`}
+            </span>
+            <button
+              type="button"
+              disabled={isApplyingUpdate}
+              onClick={() => void onApplyUpdate(false)}
+              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-600 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isApplyingUpdate ? 'animate-spin' : ''}`} />
+              <span>
+                {isApplyingUpdate
+                  ? isRtl
+                    ? 'جاري التحديث...'
+                    : 'Updating...'
+                  : isRtl
+                    ? 'تحديث التطبيق الآن'
+                    : 'Update Now'}
+              </span>
+            </button>
+          </div>
+        )}
+
         {updateCheckState === 'up-to-date' && !updateAvailable && (
           <div className="px-3 py-2 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 text-xs font-medium flex items-center gap-1.5">
             <Check className="w-4 h-4 text-teal-700 shrink-0" />
@@ -725,7 +759,7 @@ export const MeView: React.FC<MeViewProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={updateCheckState === 'checking'}
+            disabled={updateCheckState === 'checking' || isApplyingUpdate}
             onClick={onCheckForUpdates}
             className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-900 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
@@ -742,6 +776,24 @@ export const MeView: React.FC<MeViewProps> = ({
                 : isRtl
                   ? 'التحقق من التحديثات الآن'
                   : 'Check for Updates'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isApplyingUpdate}
+            onClick={() => void onApplyUpdate(true)}
+            className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-teal-300 ${isApplyingUpdate ? 'animate-spin' : ''}`} />
+            <span>
+              {isApplyingUpdate
+                ? isRtl
+                  ? 'جاري التحميل...'
+                  : 'Refreshing...'
+                : isRtl
+                  ? 'تحديث قسري'
+                  : 'Force Refresh'}
             </span>
           </button>
 

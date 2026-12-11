@@ -13,7 +13,7 @@ if (!fs.existsSync(androidDir)) {
 }
 
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'));
-const rawVersion = String(pkg.version || '1.7.0').replace(/^v/, '');
+const rawVersion = String(pkg.version || '1.7.1').replace(/^v/, '');
 const [maj = 1, min = 7, pat = 0] = rawVersion.split('.').map((n) => parseInt(n, 10) || 0);
 const versionCode = maj * 10000 + min * 100 + pat;
 

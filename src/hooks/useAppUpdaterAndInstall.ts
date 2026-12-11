@@ -365,13 +365,13 @@ export function useAppUpdaterAndInstall() {
         const hasNewServerVer = isNewerVersion(remoteVer, APP_VERSION);
         const hasNewGithubVer = isNewerVersion(ghVer, APP_VERSION);
 
-        if (hasNewGithubVer && ghResult.downloadUrl) {
+        if ((nativeApp || isDesktopApp) && hasNewGithubVer && ghResult.downloadUrl) {
           setRemoteReleaseUrl(ghResult.downloadUrl);
-        } else if (!hasNewGithubVer) {
+        } else {
           setRemoteReleaseUrl(null);
         }
 
-        if (needRefresh || swWaiting || hasNewServerVer || hasNewGithubVer) {
+        if (needRefresh || swWaiting || hasNewServerVer || ((nativeApp || isDesktopApp) && hasNewGithubVer)) {
           setCheckState('update-available');
           setDismissedBanner(false);
         } else if (
@@ -418,57 +418,87 @@ export function useAppUpdaterAndInstall() {
     };
   }, [checkForUpdates]);
 
-  const applyUpdate = useCallback(async () => {
-    if (remoteReleaseUrl && !needRefresh) {
-      window.open(remoteReleaseUrl, '_blank', 'noopener,noreferrer');
-      return;
-    }
-    if (isApplyingUpdate) return;
-    setIsApplyingUpdate(true);
-    try {
-      if (!nativeApp && 'serviceWorker' in navigator) {
-        const reg =
-          registrationRef.current ||
-          (await navigator.serviceWorker.getRegistration().catch(() => undefined)) ||
-          null;
+  const applyUpdate = useCallback(
+    async (forceReload = false) => {
+      if (!forceReload && (nativeApp || isDesktopApp) && remoteReleaseUrl) {
+        const link = document.createElement('a');
+        link.href = remoteReleaseUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        return;
+      }
+      if (isApplyingUpdate) return;
+      setIsApplyingUpdate(true);
+      try {
+        if (!nativeApp && 'serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+          const reg =
+            registrationRef.current ||
+            regs[0] ||
+            (await navigator.serviceWorker.getRegistration().catch(() => undefined)) ||
+            null;
 
-        if (reg) {
-          await reg.update().catch(() => {});
+          if (reg) {
+            await reg.update().catch(() => {});
+          }
+
+          if (updateSwFnRef.current && (needRefresh || reg?.waiting)) {
+            await Promise.race([
+              updateSwFnRef.current(true),
+              new Promise((resolve) => setTimeout(resolve, 1500)),
+            ]);
+          }
+
+          if (reg?.waiting) {
+            await new Promise<void>((resolve) => {
+              let resolved = false;
+              const finish = () => {
+                if (!resolved) {
+                  resolved = true;
+                  resolve();
+                }
+              };
+              navigator.serviceWorker.addEventListener('controllerchange', finish, { once: true });
+              reg.waiting?.postMessage({ type: 'SKIP_WAITING' });
+              setTimeout(finish, 1200);
+            });
+          }
+
+          if (forceReload) {
+            await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
+          }
         }
 
-        if (updateSwFnRef.current && (needRefresh || reg?.waiting)) {
-          await Promise.race([
-            updateSwFnRef.current(true),
-            new Promise((resolve) => setTimeout(resolve, 1800)),
-          ]);
+        // Clear HTTP/SW caches while keeping IndexedDB & localStorage data intact
+        if ('caches' in window) {
+          const keys = await caches.keys().catch(() => []);
+          await Promise.all(keys.map((k) => caches.delete(k)));
         }
-
-        if (reg?.waiting) {
-          await new Promise<void>((resolve) => {
-            let resolved = false;
-            const finish = () => {
-              if (!resolved) {
-                resolved = true;
-                resolve();
-              }
-            };
-            navigator.serviceWorker.addEventListener('controllerchange', finish, { once: true });
-            reg.waiting?.postMessage({ type: 'SKIP_WAITING' });
-            setTimeout(finish, 1200);
-          });
-        }
+      } catch {
+        // fallback to cache-busted reload below
       }
 
-      // Clear HTTP/SW caches while keeping IndexedDB & localStorage data intact
-      if ('caches' in window) {
-        const keys = await caches.keys();
-        await Promise.all(keys.map((k) => caches.delete(k)));
+      try {
+        sessionStorage.removeItem('idrisi_dev_sw_cleared');
+        sessionStorage.removeItem('idrisi_sw_reloaded');
+      } catch {
+        // ignore sessionStorage errors
       }
-    } catch {
-      // fallback to direct reload
-    }
-    window.location.reload();
-  }, [isApplyingUpdate, nativeApp, needRefresh, remoteReleaseUrl]);
+
+      try {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.set('_v', String(Date.now()));
+        window.location.replace(nextUrl.toString());
+        return;
+      } catch {
+        window.location.reload();
+      }
+    },
+    [isApplyingUpdate, isDesktopApp, nativeApp, needRefresh, remoteReleaseUrl]
+  );
 
   const installApp = useCallback(async () => {
     if (!deferredPrompt) return false;

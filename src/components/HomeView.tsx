@@ -401,7 +401,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
             {filteredPages.length > 0 && (
               <div className="p-3.5 rounded-2xl border border-teal-400 bg-teal-50/75 space-y-3">
                 <div
-                  onClick={() => onEditPage(filteredPages[0].id)}
+                  onClick={() =>
+                    activeBatchId
+                      ? onOpenScanBatch(activeBatchId, 'batch-review')
+                      : onEditPage(filteredPages[0].id)
+                  }
                   className="flex items-center gap-3.5 cursor-pointer"
                 >
                   <img
@@ -434,11 +438,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   <button
                     type="button"
-                    onClick={() => onEditPage(filteredPages[0].id)}
+                    onClick={() =>
+                      activeBatchId
+                        ? onOpenScanBatch(activeBatchId, 'batch-review')
+                        : onEditPage(filteredPages[0].id)
+                    }
                     className="min-h-[40px] px-2 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-800 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <Eye className="w-3.5 h-3.5 text-teal-700" />
-                    <span>{isRtl ? 'عرض وتعديل' : 'View'}</span>
+                    <span>{isRtl ? 'فتح المجلد' : 'Open Folder'}</span>
                   </button>
                   <button
                     type="button"
@@ -483,7 +491,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 className="flex flex-wrap items-center justify-between gap-3 py-2.5 px-3 rounded-2xl border border-slate-200 bg-white"
               >
                 <div
-                  onClick={() => onOpenScanBatch(batch.id, 'edit')}
+                  onClick={() => onOpenScanBatch(batch.id, 'batch-review')}
                   className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer"
                 >
                   <img

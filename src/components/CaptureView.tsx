@@ -1247,7 +1247,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                   className="min-h-[38px] px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <Check className="w-3.5 h-3.5" />
-                  <span>{isRtl ? `معاينة الحواف (${pages.length})` : `Review (${pages.length})`}</span>
+                  <span>{isRtl ? `عرض المجلد (${pages.length})` : `Open Folder (${pages.length})`}</span>
                 </button>
               )}
               {pages.length > 0 && (

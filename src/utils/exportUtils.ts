@@ -1,5 +1,19 @@
 import { jsPDF } from 'jspdf';
-import { AlignmentType, Document, HeadingLevel, ImageRun, Packer, Paragraph, TextRun } from 'docx';
+import {
+  AlignmentType,
+  BorderStyle,
+  Document,
+  HeadingLevel,
+  ImageRun,
+  Packer,
+  Paragraph,
+  ShadingType,
+  Table,
+  TableCell,
+  TableRow,
+  TextRun,
+  WidthType,
+} from 'docx';
 import PptxGenJS from 'pptxgenjs';
 import { CardA4Config, CompressionLevel, ScannedPage } from '../types';
 import { loadImage } from './imageProcessing';
@@ -278,27 +292,125 @@ function dataUrlToUint8Array(dataUrl: string): { bytes: Uint8Array; type: 'jpg' 
   }
 }
 
+function buildFormattedRuns(text: string, isRtl: boolean, baseSize = 24, forceBold = false): TextRun[] {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g).filter(Boolean);
+  if (parts.length === 0) {
+    return [new TextRun({ text: ' ', size: baseSize, bold: forceBold, rightToLeft: isRtl })];
+  }
+  return parts.map((part) => {
+    const isBoldSpan = part.startsWith('**') && part.endsWith('**') && part.length > 4;
+    const clean = isBoldSpan ? part.slice(2, -2) : part;
+    return new TextRun({
+      text: clean,
+      size: baseSize,
+      bold: forceBold || isBoldSpan,
+      rightToLeft: isRtl,
+    });
+  });
+}
+
+function isPipeTableRow(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed.includes('|') && trimmed.split('|').length >= 3;
+}
+
+function isPipeDividerRow(line: string): boolean {
+  const stripped = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return /^[\s|:\-]+$/.test(stripped) && stripped.includes('-');
+}
+
+function parsePipeCells(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((c) => c.trim());
+}
+
+function createWordTableFromRows(tableRows: string[][], defaultRtl: boolean): Table {
+  const colCount = Math.max(1, ...tableRows.map((r) => r.length));
+  const combinedText = tableRows.flat().join(' ');
+  const tableRtl = /[\u0600-\u06FF]/.test(combinedText) || defaultRtl;
+  const colPercent = Math.max(8, Math.floor(100 / colCount));
+
+  const borderStyle = {
+    style: BorderStyle.SINGLE,
+    size: 4,
+    color: 'CBD5E1',
+  };
+
+  const docxRows = tableRows.map((rawRow, rIdx) => {
+    const isHeader = rIdx === 0 && tableRows.length > 1;
+    const padded = Array.from({ length: colCount }, (_, i) => rawRow[i] ?? '');
+    const cells = padded.map((cellText) => {
+      const cellRtl = /[\u0600-\u06FF]/.test(cellText) || tableRtl;
+      return new TableCell({
+        width: { size: colPercent, type: WidthType.PERCENTAGE },
+        shading: isHeader
+          ? { fill: 'E6F4F1', type: ShadingType.CLEAR, color: 'auto' }
+          : rIdx % 2 === 1
+            ? { fill: 'F8FAFC', type: ShadingType.CLEAR, color: 'auto' }
+            : undefined,
+        margins: { top: 90, bottom: 90, left: 120, right: 120 },
+        children: [
+          new Paragraph({
+            bidirectional: cellRtl,
+            alignment: cellRtl ? AlignmentType.RIGHT : AlignmentType.LEFT,
+            spacing: { before: 20, after: 20 },
+            children: buildFormattedRuns(cellText, cellRtl, isHeader ? 22 : 21, isHeader),
+          }),
+        ],
+      });
+    });
+
+    return new TableRow({
+      tableHeader: isHeader,
+      cantSplit: true,
+      children: cells,
+    });
+  });
+
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    visuallyRightToLeft: tableRtl,
+    borders: {
+      top: borderStyle,
+      bottom: borderStyle,
+      left: borderStyle,
+      right: borderStyle,
+      insideHorizontal: borderStyle,
+      insideVertical: borderStyle,
+    },
+    rows: docxRows,
+  });
+}
+
 export async function buildDocxBlob(
   sections: { title: string; text: string; imageDataUrl?: string }[],
   isRtl: boolean
 ): Promise<{ blob: Blob; sizeBytes: number }> {
-  const children: Paragraph[] = [];
+  const children: (Paragraph | Table)[] = [];
 
   for (let idx = 0; idx < sections.length; idx++) {
     const sec = sections[idx];
+    const shouldBreakPage = idx > 0;
     if (sections.length > 1 || sec.title) {
+      const titleRtl = /[\u0600-\u06FF]/.test(sec.title) || isRtl;
       children.push(
         new Paragraph({
           heading: HeadingLevel.HEADING_2,
-          bidirectional: isRtl,
-          alignment: isRtl ? AlignmentType.RIGHT : AlignmentType.LEFT,
-          spacing: { before: idx === 0 ? 0 : 280, after: 120 },
+          pageBreakBefore: shouldBreakPage,
+          bidirectional: titleRtl,
+          alignment: titleRtl ? AlignmentType.RIGHT : AlignmentType.LEFT,
+          spacing: { before: idx === 0 ? 0 : 120, after: 140 },
           children: [
             new TextRun({
               text: sec.title,
               bold: true,
               size: 28,
-              rightToLeft: isRtl,
+              color: '0F766E',
+              rightToLeft: titleRtl,
             }),
           ],
         })
@@ -317,6 +429,7 @@ export async function buildDocxBlob(
           children.push(
             new Paragraph({
               alignment: AlignmentType.CENTER,
+              pageBreakBefore: shouldBreakPage && !(sections.length > 1 || sec.title),
               spacing: { before: 80, after: 160 },
               children: [
                 new ImageRun({
@@ -334,24 +447,98 @@ export async function buildDocxBlob(
     }
 
     const lines = sec.text.split(/\r?\n/);
-    for (const line of lines) {
-      if (!line.trim() && sec.imageDataUrl && !sec.text.trim()) continue;
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+
+      if (!trimmed && sec.imageDataUrl && !sec.text.trim()) {
+        i++;
+        continue;
+      }
+
+      // Collect contiguous Markdown pipe table block
+      if (isPipeTableRow(line)) {
+        const tableRows: string[][] = [];
+        while (i < lines.length && isPipeTableRow(lines[i])) {
+          if (!isPipeDividerRow(lines[i])) {
+            tableRows.push(parsePipeCells(lines[i]));
+          }
+          i++;
+        }
+        if (tableRows.length > 0) {
+          children.push(createWordTableFromRows(tableRows, isRtl));
+          children.push(new Paragraph({ spacing: { after: 100 }, children: [] }));
+        }
+        continue;
+      }
+
+      // Skip standalone horizontal divider rules like ---
+      if (/^[-_*]{3,}$/.test(trimmed)) {
+        i++;
+        continue;
+      }
+
       const hasArabic = /[\u0600-\u06FF]/.test(line);
-      const lineRtl = hasArabic || (isRtl && line.trim().length > 0);
+      const lineRtl = hasArabic || (isRtl && trimmed.length > 0);
+
+      // Markdown headings (#, ##, ###)
+      const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+      if (headingMatch) {
+        const level = headingMatch[1].length;
+        const headingText = headingMatch[2].trim();
+        children.push(
+          new Paragraph({
+            heading:
+              level === 1
+                ? HeadingLevel.HEADING_1
+                : level === 2
+                  ? HeadingLevel.HEADING_2
+                  : HeadingLevel.HEADING_3,
+            bidirectional: lineRtl,
+            alignment: lineRtl ? AlignmentType.RIGHT : AlignmentType.LEFT,
+            spacing: { before: 160, after: 90 },
+            children: buildFormattedRuns(
+              headingText,
+              lineRtl,
+              level === 1 ? 30 : level === 2 ? 26 : 24,
+              true
+            ),
+          })
+        );
+        i++;
+        continue;
+      }
+
+      // Bullet items (- , * , • )
+      const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+      if (bulletMatch) {
+        children.push(
+          new Paragraph({
+            bidirectional: lineRtl,
+            alignment: lineRtl ? AlignmentType.RIGHT : AlignmentType.LEFT,
+            indent: lineRtl ? { right: 360 } : { left: 360 },
+            spacing: { after: 80, line: 340 },
+            children: [
+              new TextRun({ text: '•  ', bold: true, size: 24, rightToLeft: lineRtl }),
+              ...buildFormattedRuns(bulletMatch[1].trim(), lineRtl, 24),
+            ],
+          })
+        );
+        i++;
+        continue;
+      }
+
+      // Normal paragraph line
       children.push(
         new Paragraph({
           bidirectional: lineRtl,
           alignment: lineRtl ? AlignmentType.RIGHT : AlignmentType.LEFT,
-          spacing: { after: 100, line: 340 },
-          children: [
-            new TextRun({
-              text: line || ' ',
-              size: 24,
-              rightToLeft: lineRtl,
-            }),
-          ],
+          spacing: { after: 90, line: 340 },
+          children: buildFormattedRuns(line || ' ', lineRtl, 24),
         })
       );
+      i++;
     }
   }
 

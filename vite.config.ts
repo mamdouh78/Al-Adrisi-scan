@@ -7,7 +7,7 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
-  let pkgVersion = '1.7.0';
+  let pkgVersion = '1.7.1';
   try {
     const pkg = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8')
@@ -34,7 +34,7 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'prompt',
+        registerType: 'autoUpdate',
         includeAssets: [
           'favicon.png',
           'apple-touch-icon.png',
@@ -79,6 +79,8 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/api\//],
           cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
           runtimeCaching: [
             {
               urlPattern: /^\/api\/.*/i,
@@ -115,7 +117,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),

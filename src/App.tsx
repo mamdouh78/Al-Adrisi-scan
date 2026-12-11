@@ -106,6 +106,7 @@ import { SyncSettingsView } from './components/SyncSettingsView';
 import { GuideModal } from './components/GuideModal';
 import { LockScreenModal } from './components/LockScreenModal';
 import { PdfToolsModal } from './components/PdfToolsModal';
+import { PrintablePageItem, PrintPreviewModal } from './components/PrintPreviewModal';
 
 const INITIAL_CARD_POS = getPresetPositions('vertical', 85.6, 54.0, 100);
 
@@ -121,6 +122,12 @@ export default function App() {
   const [exportSource, setExportSource] = useState<'pages' | 'card-a4'>('pages');
   const [printSource, setPrintSource] = useState<'pages' | 'card-a4' | 'custom'>('pages');
   const [printOverrideImages, setPrintOverrideImages] = useState<{ title: string; url: string }[] | null>(null);
+  const [printModalData, setPrintModalData] = useState<{
+    title: string;
+    pages: PrintablePageItem[];
+    initialSelectedIds?: string[];
+    isCardA4?: boolean;
+  } | null>(null);
   const [showGuide, setShowGuide] = useState(false);
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [filesSearchSeed, setFilesSearchSeed] = useState('');
@@ -1868,78 +1875,109 @@ export default function App() {
     [activePageId, handleConfigurePinLock, handleStartNewScanBatch, handleUpdatePage, isRtl, openWorkspace, showNotice]
   );
 
-  const runWindowPrintWithUrls = useCallback(async (urls: string[]) => {
-    await Promise.all(
-      urls.map(
-        (src) =>
-          new Promise<void>((resolve) => {
-            const img = new Image();
-            img.onload = () => resolve();
-            img.onerror = () => resolve();
-            img.src = src;
-          })
-      )
-    );
-    await new Promise((r) => setTimeout(r, 90));
-    window.print();
+  const syncPrintOverride = useCallback((items: { title: string; url: string }[]) => {
+    setPrintOverrideImages(items);
+    setPrintSource('custom');
   }, []);
 
   const triggerPrint = useCallback(
-    (src: 'pages' | 'card-a4') => {
-      setPrintOverrideImages(null);
-      setPrintSource(src);
-      const urls =
-        src === 'card-a4'
-          ? [
-              pagesRef.current.find((p) => p.id === cardConfigRef.current.frontPageId)
-                ?.processedDataUrl,
-              pagesRef.current.find((p) => p.id === cardConfigRef.current.backPageId)
-                ?.processedDataUrl,
-            ].filter((u): u is string => Boolean(u))
-          : pagesRef.current.map((p) => p.processedDataUrl);
-      if (urls.length === 0) return;
-      void runWindowPrintWithUrls(urls);
+    (src: 'pages' | 'card-a4', initialSelectedIds?: string[]) => {
+      if (src === 'card-a4') {
+        const front = pagesRef.current.find((p) => p.id === cardConfigRef.current.frontPageId);
+        const back = pagesRef.current.find((p) => p.id === cardConfigRef.current.backPageId);
+        if (!front && !back) {
+          showNotice(isRtl ? 'اختر وجه أو ظهر البطاقة للطباعة أولاً' : 'Assign front or back card first');
+          return;
+        }
+        setPrintOverrideImages(null);
+        setPrintSource('card-a4');
+        setPrintModalData({
+          title: isRtl ? 'طباعة البطاقة A4 (1:1)' : 'ID Card A4 Sheet (1:1)',
+          pages: [front, back]
+            .filter((p): p is ScannedPage => Boolean(p))
+            .map((p) => ({ id: p.id, title: p.title, url: p.processedDataUrl })),
+          isCardA4: true,
+        });
+        return;
+      }
+
+      const currPages = pagesRef.current;
+      if (currPages.length === 0) {
+        showNotice(isRtl ? 'لا توجد صفحات للطباعة' : 'No pages to print');
+        return;
+      }
+      const activeBatchTitle =
+        scanBatchesRef.current.find((b) => b.id === activeBatchIdRef.current)?.name ||
+        (isRtl ? 'مستند الإدريسي سكان' : 'Al-Idrisi Scan Document');
+
+      setPrintModalData({
+        title: activeBatchTitle,
+        pages: currPages.map((p) => ({
+          id: p.id,
+          title: p.title,
+          url: p.processedDataUrl,
+        })),
+        initialSelectedIds,
+        isCardA4: false,
+      });
     },
-    [runWindowPrintWithUrls]
+    [isRtl, showNotice]
   );
 
   const handlePrintScanBatch = useCallback(
-    (batchId: string) => {
+    (batchId: string, initialSelectedIds?: string[]) => {
       const batch = scanBatchesRef.current.find((b) => b.id === batchId);
-      if (!batch || batch.pages.length === 0) return;
-      const items = batch.pages.map((p) => ({ title: p.title, url: p.processedDataUrl }));
-      setPrintOverrideImages(items);
-      setPrintSource('custom');
-      void runWindowPrintWithUrls(items.map((i) => i.url));
+      if (!batch || batch.pages.length === 0) {
+        showNotice(
+          isRtl ? 'لا توجد صفحة للطباعة في هذا المجلد' : 'No pages to print in this folder'
+        );
+        return;
+      }
+      setPrintModalData({
+        title: batch.name,
+        pages: batch.pages.map((p) => ({
+          id: p.id,
+          title: p.title,
+          url: p.processedDataUrl,
+        })),
+        initialSelectedIds,
+        isCardA4: false,
+      });
     },
-    [runWindowPrintWithUrls]
+    [isRtl, showNotice]
   );
 
   const handlePrintSavedDoc = useCallback(
     async (doc: SavedDocumentRecord) => {
       const executePrint = async () => {
         if (doc.pageDataUrls && doc.pageDataUrls.length > 0) {
-          const items = doc.pageDataUrls.map((url, idx) => ({
-            title: `${doc.name} - ${idx + 1}`,
-            url,
-          }));
-          setPrintOverrideImages(items);
-          setPrintSource('custom');
-          await runWindowPrintWithUrls(items.map((i) => i.url));
+          setPrintModalData({
+            title: doc.name,
+            pages: doc.pageDataUrls.map((url, idx) => ({
+              id: `${doc.id}-${idx}`,
+              title: `${doc.name} - ${idx + 1}`,
+              url,
+            })),
+            isCardA4: false,
+          });
           return;
         }
         if (doc.format === 'pdf') {
-          showNotice(isRtl ? 'جاري تجهيز صفحات PDF للطباعة...' : 'Preparing PDF pages for printing...');
+          showNotice(
+            isRtl ? 'جاري تجهيز صفحات PDF للطباعة...' : 'Preparing PDF pages for printing...'
+          );
           try {
             const rendered = await renderPdfToImages(doc.blob, { scale: 2.0, maxPages: 40 });
             if (rendered.length > 0) {
-              const items = rendered.map((r, idx) => ({
-                title: `${doc.name} - ${idx + 1}`,
-                url: r.dataUrl,
-              }));
-              setPrintOverrideImages(items);
-              setPrintSource('custom');
-              await runWindowPrintWithUrls(items.map((i) => i.url));
+              setPrintModalData({
+                title: doc.name,
+                pages: rendered.map((r, idx) => ({
+                  id: `${doc.id}-${idx}`,
+                  title: `${doc.name} - ${idx + 1}`,
+                  url: r.dataUrl,
+                })),
+                isCardA4: false,
+              });
               return;
             }
           } catch {
@@ -1966,7 +2004,7 @@ export default function App() {
         await executePrint();
       }
     },
-    [isRtl, runWindowPrintWithUrls, showNotice]
+    [isRtl, showNotice]
   );
 
   useEffect(() => {
@@ -2297,16 +2335,21 @@ export default function App() {
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={appUpdater.applyUpdate}
-                className="min-h-[36px] px-3 py-1 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold transition-colors cursor-pointer"
+                disabled={appUpdater.isApplyingUpdate}
+                onClick={() => void appUpdater.applyUpdate(false)}
+                className="min-h-[36px] px-3 py-1 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 text-xs font-bold transition-colors cursor-pointer"
               >
-                {appUpdater.remoteReleaseUrl
+                {appUpdater.isApplyingUpdate
                   ? isRtl
-                    ? 'تحميل التحديث'
-                    : 'Download Update'
-                  : isRtl
-                    ? 'تحديث الآن'
-                    : 'Update Now'}
+                    ? 'جاري التحديث...'
+                    : 'Updating...'
+                  : appUpdater.remoteReleaseUrl
+                    ? isRtl
+                      ? 'تحميل التحديث'
+                      : 'Download Update'
+                    : isRtl
+                      ? 'تحديث الآن'
+                      : 'Update Now'}
               </button>
               <button
                 type="button"
@@ -2449,6 +2492,7 @@ export default function App() {
             currentVersion={appUpdater.currentVersion}
             latestVersion={appUpdater.latestVersion}
             updateAvailable={appUpdater.updateAvailable}
+            isApplyingUpdate={appUpdater.isApplyingUpdate}
             offlineReady={appUpdater.offlineReady}
             updateCheckState={appUpdater.checkState}
             lastCheckedAt={appUpdater.lastCheckedAt}
@@ -2571,9 +2615,32 @@ export default function App() {
               );
               openWorkspace('files');
             }}
+            onBackToFiles={() => {
+              flushCurrentBatchToStorage();
+              openWorkspace('files');
+            }}
+            onAppendPhotos={async (files) => {
+              await handleImportPhotosFromHomeOrTools(files, {
+                targetBatchId: activeBatchId ?? undefined,
+              });
+            }}
+            onShareFolderPdf={async (selectedIds) => {
+              const targetPages =
+                selectedIds && selectedIds.length > 0
+                  ? pages.filter((p) => selectedIds.includes(p.id))
+                  : pages;
+              if (targetPages.length === 0) return;
+              const batchTitle =
+                scanBatches.find((b) => b.id === activeBatchId)?.name || 'al-idrisi-scan';
+              const pdfRes = await generatePdfFromImages(
+                targetPages.map((p) => p.processedDataUrl),
+                'medium'
+              );
+              await shareBlobOrDownload(pdfRes.blob, `${batchTitle}.pdf`, batchTitle);
+            }}
             onStartRetakePage={(pageId) => handleStartRetakePage(pageId)}
             onReplacePageFromFile={handleReplacePageFromFile}
-            onPrintBatch={() => triggerPrint('pages')}
+            onPrintBatch={(selectedIds) => triggerPrint('pages', selectedIds)}
             onApproveAllAndContinue={(target) => {
               if (target === 'export') {
                 setExportSource('pages');
@@ -2586,6 +2653,9 @@ export default function App() {
               } else if (target === 'excel') {
                 setOcrOutputMode('excel');
                 openWorkspace('ocr');
+              } else if (target === 'signature') {
+                setEditorSubTabIntent('signature');
+                openWorkspace('edit');
               } else {
                 setEditorSubTabIntent('clean');
                 openWorkspace('edit');
@@ -2849,6 +2919,25 @@ export default function App() {
             }
           }}
           onCancel={appLocked ? undefined : () => setPinModal(null)}
+        />
+      )}
+
+      {/* Print Preview & Selective Printer Modal */}
+      {printModalData && (
+        <PrintPreviewModal
+          lang={lang}
+          title={printModalData.title}
+          pages={printModalData.pages}
+          initialSelectedIds={printModalData.initialSelectedIds}
+          isCardA4={printModalData.isCardA4}
+          cardConfig={cardConfig}
+          cardFrontUrl={frontCardPage?.processedDataUrl ?? null}
+          cardBackUrl={backCardPage?.processedDataUrl ?? null}
+          onSyncPrintOverride={syncPrintOverride}
+          onClose={() => {
+            setPrintModalData(null);
+            setPrintOverrideImages(null);
+          }}
         />
       )}
 

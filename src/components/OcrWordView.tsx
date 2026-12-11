@@ -4,6 +4,7 @@ import {
   AlignRight,
   Check,
   CloudUpload,
+  Columns3,
   Copy,
   Crop,
   FileSpreadsheet,
@@ -11,14 +12,27 @@ import {
   ImagePlus,
   Languages,
   Loader2,
+  Plus,
   ScanText,
+  Share2,
   Table2,
   Trash2,
+  X,
 } from 'lucide-react';
 import { Language, ScannedPage } from '../types';
 import { TranslationSchema } from '../i18n/translations';
-import { buildCsvBlob, buildDocxBlob, triggerBlobDownload } from '../utils/exportUtils';
-import { buildXlsxBlob, parseTabularText, rowsToCsvText } from '../utils/xlsxExport';
+import {
+  buildCsvBlob,
+  buildDocxBlob,
+  shareBlobOrDownload,
+  triggerBlobDownload,
+} from '../utils/exportUtils';
+import {
+  buildMultiSheetXlsxBlob,
+  buildXlsxBlob,
+  parseTabularText,
+  rowsToCsvText,
+} from '../utils/xlsxExport';
 import { loadImage } from '../utils/imageProcessing';
 import { buildApiUrl } from '../config/apiBase';
 
@@ -40,8 +54,12 @@ interface OcrWordViewProps {
 async function prepareOcrJpeg(dataUrl: string): Promise<string> {
   try {
     const img = await loadImage(dataUrl);
-    const maxPx = 1600;
-    const scale = Math.min(maxPx / Math.max(1, img.naturalWidth), maxPx / Math.max(1, img.naturalHeight), 1);
+    const maxPx = 2400;
+    const scale = Math.min(
+      maxPx / Math.max(1, img.naturalWidth),
+      maxPx / Math.max(1, img.naturalHeight),
+      1
+    );
     const w = Math.max(1, Math.round(img.naturalWidth * scale));
     const h = Math.max(1, Math.round(img.naturalHeight * scale));
     const canvas = document.createElement('canvas');
@@ -52,10 +70,19 @@ async function prepareOcrJpeg(dataUrl: string): Promise<string> {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
-    return canvas.toDataURL('image/jpeg', 0.88);
+    return canvas.toDataURL('image/jpeg', 0.92);
   } catch {
     return dataUrl;
   }
+}
+
+function sanitizeExportBaseName(raw: string, fallback: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/\.(docx|xlsx|csv)$/i, '')
+    .replace(/[\\/:*?"<>|]/g, '-')
+    .replace(/\s+/g, '-');
+  return cleaned || fallback;
 }
 
 export const OcrWordView: React.FC<OcrWordViewProps> = ({
@@ -74,10 +101,13 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
 }) => {
   const isRtl = lang === 'ar';
   const [outputMode, setOutputMode] = useState<'word' | 'excel'>(requestedOutputMode);
+  const [ocrLanguageHint, setOcrLanguageHint] = useState<'auto' | 'ar' | 'en'>('auto');
   const [editorText, setEditorText] = useState<string>('');
+  const [customFilename, setCustomFilename] = useState<string>('');
   const [excelViewMode, setExcelViewMode] = useState<'table' | 'raw'>('table');
   const [textDir, setTextDir] = useState<'rtl' | 'ltr'>(lang === 'ar' ? 'rtl' : 'ltr');
   const [loading, setLoading] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null);
   const [exporting, setExporting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -87,8 +117,8 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
   );
   const [translating, setTranslating] = useState(false);
 
-  // Separate mode-scoped local cache so switching Word <-> Excel retains each format cleanly
   const modeCacheRef = useRef<Record<string, string>>({});
+  const sheetTitleCacheRef = useRef<Record<string, string>>({});
   const autoAttemptedRef = useRef<Set<string>>(new Set());
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -110,7 +140,10 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
     } else {
       setEditorText('');
     }
-  }, [activePage?.id, outputMode]);
+    setCustomFilename((prev) =>
+      prev.trim() ? prev : activePage.title || ''
+    );
+  }, [activePage?.id, activePage?.title, outputMode]);
 
   const handleTextChange = useCallback(
     (val: string) => {
@@ -126,7 +159,11 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
   );
 
   const runOcrOnImage = useCallback(
-    async (dataUrl: string, mode: 'word' | 'excel'): Promise<string> => {
+    async (
+      dataUrl: string,
+      mode: 'word' | 'excel',
+      pageId?: string
+    ): Promise<{ text: string; rows?: string[][]; sheetTitle?: string }> => {
       const prepared = await prepareOcrJpeg(dataUrl);
       const res = await fetch(buildApiUrl('/api/ocr'), {
         method: 'POST',
@@ -134,21 +171,39 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
         body: JSON.stringify({
           imageBase64: prepared,
           mimeType: 'image/jpeg',
-          languageHint: 'auto',
+          languageHint: ocrLanguageHint,
           outputFormat: mode === 'excel' ? 'csv' : 'text',
         }),
       });
 
-      const json = await res.json().catch(() => ({}));
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        message?: string;
+        text?: string;
+        rows?: string[][];
+        sheetTitle?: string;
+      };
       if (!res.ok) {
         if (json.error === 'API_KEY_NOT_CONFIGURED') {
           throw new Error(t.errorNoKey);
         }
         throw new Error(json.message || t.errorGeneric);
       }
-      return String(json.text ?? '').trim();
+
+      if (mode === 'excel' && Array.isArray(json.rows) && json.rows.length > 0) {
+        const csv = rowsToCsvText(json.rows);
+        if (pageId && json.sheetTitle) {
+          sheetTitleCacheRef.current[pageId] = json.sheetTitle;
+        }
+        return { text: csv, rows: json.rows, sheetTitle: json.sheetTitle };
+      }
+
+      return {
+        text: String(json.text ?? '').trim(),
+        sheetTitle: json.sheetTitle,
+      };
     },
-    [t.errorGeneric, t.errorNoKey]
+    [ocrLanguageHint, t.errorGeneric, t.errorNoKey]
   );
 
   const handleExtractCurrent = useCallback(
@@ -158,18 +213,18 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
       setLoading(true);
       setErrorMsg(null);
       try {
-        const text = await runOcrOnImage(activePage.processedDataUrl, mode);
-        setEditorText(text);
-        modeCacheRef.current[`${activePage.id}:${mode}`] = text;
+        const result = await runOcrOnImage(activePage.processedDataUrl, mode, activePage.id);
+        setEditorText(result.text);
+        modeCacheRef.current[`${activePage.id}:${mode}`] = result.text;
         if (mode === 'word') {
-          onUpdatePageOcr(activePage.id, text);
+          onUpdatePageOcr(activePage.id, result.text);
         }
-        if (/[\u0600-\u06FF]/.test(text)) {
+        if (/[\u0600-\u06FF]/.test(result.text)) {
           setTextDir('rtl');
-        } else if (text.trim().length > 0) {
+        } else if (result.text.trim().length > 0) {
           setTextDir('ltr');
         }
-        return text;
+        return result.text;
       } catch (err: unknown) {
         setErrorMsg(err instanceof Error ? err.message : t.errorGeneric);
         return '';
@@ -198,17 +253,19 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
   const handleExtractAll = async () => {
     if (pages.length === 0 || loading) return;
     setLoading(true);
+    setBatchProgress({ current: 0, total: pages.length });
     setErrorMsg(null);
     try {
       const combined: string[] = [];
       for (let i = 0; i < pages.length; i++) {
         const p = pages[i];
-        const text = await runOcrOnImage(p.processedDataUrl, outputMode);
+        setBatchProgress({ current: i + 1, total: pages.length });
+        const { text } = await runOcrOnImage(p.processedDataUrl, outputMode, p.id);
         modeCacheRef.current[`${p.id}:${outputMode}`] = text;
         if (outputMode === 'word') {
           onUpdatePageOcr(p.id, text);
-          combined.push(`--- ${p.title} ---\n${text}`);
-        } else {
+          combined.push(`# ${p.title}\n${text}`);
+        } else if (text) {
           combined.push(text);
         }
       }
@@ -221,6 +278,7 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
       setErrorMsg(err instanceof Error ? err.message : t.errorGeneric);
     } finally {
       setLoading(false);
+      setBatchProgress(null);
     }
   };
 
@@ -231,7 +289,8 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
     try {
       let sourceText = editorText.trim();
       if (!sourceText && activePage) {
-        sourceText = await runOcrOnImage(activePage.processedDataUrl, outputMode);
+        const res = await runOcrOnImage(activePage.processedDataUrl, outputMode, activePage.id);
+        sourceText = res.text;
       }
       if (!sourceText) {
         setErrorMsg(isRtl ? 'لا يوجد نص للترجمة، استخرج النص أولاً.' : 'No text to translate yet.');
@@ -273,51 +332,154 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
     }
   };
 
-  const handleExportPrimary = async (exportAllPages = false) => {
+  const parsedTableRows = useMemo(() => {
+    if (outputMode !== 'excel' || !editorText.trim()) return [];
+    const parsed = parseTabularText(editorText);
+    const maxCols = Math.max(1, ...parsed.map((r) => r.length));
+    return parsed.map((row) => Array.from({ length: maxCols }, (_, i) => row[i] ?? ''));
+  }, [editorText, outputMode]);
+
+  const updateTableCell = (rIdx: number, cIdx: number, value: string) => {
+    const next = parsedTableRows.map((row, ri) =>
+      ri === rIdx ? row.map((cell, ci) => (ci === cIdx ? value : cell)) : [...row]
+    );
+    handleTextChange(rowsToCsvText(next));
+  };
+
+  const handleAddRow = () => {
+    const cols = Math.max(1, parsedTableRows[0]?.length || 2);
+    const next =
+      parsedTableRows.length === 0
+        ? [
+            [isRtl ? 'البيان' : 'Item', isRtl ? 'القيمة' : 'Value'],
+            ['', ''],
+          ]
+        : [...parsedTableRows, Array.from({ length: cols }, () => '')];
+    handleTextChange(rowsToCsvText(next));
+    setExcelViewMode('table');
+  };
+
+  const handleAddColumn = () => {
+    if (parsedTableRows.length === 0) {
+      handleAddRow();
+      return;
+    }
+    const colLabel = isRtl ? `عمود ${parsedTableRows[0].length + 1}` : `Col ${parsedTableRows[0].length + 1}`;
+    const next = parsedTableRows.map((row, ri) => [...row, ri === 0 ? colLabel : '']);
+    handleTextChange(rowsToCsvText(next));
+  };
+
+  const handleDeleteRow = (rIdx: number) => {
+    const next = parsedTableRows.filter((_, i) => i !== rIdx);
+    handleTextChange(rowsToCsvText(next));
+  };
+
+  const showToast = (msg: string) => {
+    setSavedToast(msg);
+    setTimeout(() => setSavedToast(null), 3500);
+  };
+
+  const handleExportPrimary = async (exportAllPages = false, useShare = false) => {
     if (exporting || loading) return;
     setExporting(true);
     setErrorMsg(null);
+
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const defaultBase =
+      outputMode === 'excel' ? `al-idrisi-excel-${dateTag}` : `al-idrisi-word-${dateTag}`;
+    const baseName = sanitizeExportBaseName(customFilename, defaultBase);
 
     try {
       let content = editorText.trim();
 
       if (outputMode === 'excel') {
+        if (exportAllPages && pages.length > 1) {
+          const sheets: { name: string; rows: string[][]; isRtl?: boolean }[] = [];
+          for (let i = 0; i < pages.length; i++) {
+            const p = pages[i];
+            setBatchProgress({ current: i + 1, total: pages.length });
+            let csv = (modeCacheRef.current[`${p.id}:excel`] ?? '').trim();
+            if (!csv) {
+              try {
+                const res = await runOcrOnImage(p.processedDataUrl, 'excel', p.id);
+                csv = res.text;
+                modeCacheRef.current[`${p.id}:excel`] = csv;
+              } catch {
+                csv = '';
+              }
+            }
+            const sheetRows = csv ? parseTabularText(csv) : [[isRtl ? 'صفحة بدون جدول' : 'No table detected']];
+            sheets.push({
+              name: sheetTitleCacheRef.current[p.id] || p.title || `Sheet ${i + 1}`,
+              rows: sheetRows,
+              isRtl: /[\u0600-\u06FF]/.test(csv) || textDir === 'rtl',
+            });
+          }
+          setBatchProgress(null);
+          const filename = `${baseName}.xlsx`;
+          const { blob, sizeBytes } = buildMultiSheetXlsxBlob(sheets, {
+            isRtl: textDir === 'rtl',
+          });
+          if (useShare) {
+            await shareBlobOrDownload(blob, filename, baseName);
+          } else {
+            triggerBlobDownload(blob, filename);
+          }
+          await onSaveCsvDocument(filename, blob, sizeBytes);
+          showToast(
+            isRtl
+              ? `تم تصدير ${pages.length} صفحات داخل ملف Excel متعدد الأوراق (.xlsx)`
+              : `Exported ${pages.length} pages into multi-sheet Excel (.xlsx)`
+          );
+          return;
+        }
+
         if (!content && activePage) {
           content = (await handleExtractCurrent('excel')).trim();
         }
         if (!content) {
           setErrorMsg(
             isRtl
-              ? 'تعذر قراءة جدول تلقائياً. يمكنك كتابة صفوف البيانات مفصولة بفاصلة أو مسافتين ثم التصدير.'
-              : 'Could not detect table automatically. You can type rows separated by commas or tabs and export.'
+              ? 'تعذر قراءة جدول تلقائياً. يمكنك الضغط على "+ إضافة صف" لبناء الجدول يدوياً ثم التصدير.'
+              : 'Could not detect table automatically. Click "+ Add Row" to enter table cells and export.'
           );
           return;
         }
         const rows = parseTabularText(content);
-        const filename = `al-idrisi-excel-${new Date().toISOString().slice(0, 10)}.xlsx`;
+        const filename = `${baseName}.xlsx`;
+        const sheetName =
+          (activePage && sheetTitleCacheRef.current[activePage.id]) ||
+          activePage?.title ||
+          (isRtl ? 'بيانات الإدريسي' : 'Al-Idrisi Data');
         const { blob, sizeBytes } = buildXlsxBlob(rows, {
-          sheetName: activePage?.title || (isRtl ? 'بيانات الإدريسي' : 'Al-Idrisi Data'),
+          sheetName,
           isRtl: /[\u0600-\u06FF]/.test(content) || textDir === 'rtl',
         });
-        triggerBlobDownload(blob, filename);
+        if (useShare) {
+          await shareBlobOrDownload(blob, filename, baseName);
+        } else {
+          triggerBlobDownload(blob, filename);
+        }
         await onSaveCsvDocument(filename, blob, sizeBytes);
-        setSavedToast(
+        showToast(
           isRtl
             ? 'تم إنشاء وتحويل الملف إلى Excel (.xlsx) وحفظه في السجل'
             : 'Exported & saved native Excel (.xlsx) workbook'
         );
-        setTimeout(() => setSavedToast(null), 3500);
         return;
       }
 
       // Word (.docx)
       if (exportAllPages && pages.length > 1) {
         const sections: { title: string; text: string; imageDataUrl?: string }[] = [];
-        for (const p of pages) {
+        for (let i = 0; i < pages.length; i++) {
+          const p = pages[i];
+          setBatchProgress({ current: i + 1, total: pages.length });
           let txt = (modeCacheRef.current[`${p.id}:word`] ?? p.ocrText ?? '').trim();
           if (!txt) {
             try {
-              txt = await runOcrOnImage(p.processedDataUrl, 'word');
+              const res = await runOcrOnImage(p.processedDataUrl, 'word', p.id);
+              txt = res.text;
               modeCacheRef.current[`${p.id}:word`] = txt;
               onUpdatePageOcr(p.id, txt);
             } catch {
@@ -330,14 +492,18 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
             imageDataUrl: txt ? undefined : p.processedDataUrl,
           });
         }
+        setBatchProgress(null);
         const combinedText = sections.map((s) => s.text).join('\n');
         const hasArabic = /[\u0600-\u06FF]/.test(combinedText) || textDir === 'rtl';
-        const filename = `al-idrisi-word-${new Date().toISOString().slice(0, 10)}.docx`;
+        const filename = `${baseName}.docx`;
         const { blob, sizeBytes } = await buildDocxBlob(sections, hasArabic);
-        triggerBlobDownload(blob, filename);
+        if (useShare) {
+          await shareBlobOrDownload(blob, filename, baseName);
+        } else {
+          triggerBlobDownload(blob, filename);
+        }
         await onSaveWordDocument(filename, blob, sizeBytes);
-        setSavedToast(t.savedWordToast);
-        setTimeout(() => setSavedToast(null), 3500);
+        showToast(t.savedWordToast);
         return;
       }
 
@@ -345,9 +511,8 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
         content = (await handleExtractCurrent('word')).trim();
       }
 
-      // If OCR returned nothing or user is offline, embed the scanned page into .docx cleanly
       const hasArabic = /[\u0600-\u06FF]/.test(content) || textDir === 'rtl';
-      const filename = `al-idrisi-word-${new Date().toISOString().slice(0, 10)}.docx`;
+      const filename = `${baseName}.docx`;
       const { blob, sizeBytes } = await buildDocxBlob(
         [
           {
@@ -359,12 +524,16 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
         hasArabic
       );
 
-      triggerBlobDownload(blob, filename);
+      if (useShare) {
+        await shareBlobOrDownload(blob, filename, baseName);
+      } else {
+        triggerBlobDownload(blob, filename);
+      }
       await onSaveWordDocument(filename, blob, sizeBytes);
-      setSavedToast(t.savedWordToast);
-      setTimeout(() => setSavedToast(null), 3500);
+      showToast(t.savedWordToast);
     } finally {
       setExporting(false);
+      setBatchProgress(null);
     }
   };
 
@@ -372,7 +541,9 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
     if (!activePage || exporting) return;
     setExporting(true);
     try {
-      const filename = `al-idrisi-scan-doc-${new Date().toISOString().slice(0, 10)}.docx`;
+      const dateTag = new Date().toISOString().slice(0, 10);
+      const baseName = sanitizeExportBaseName(customFilename, `al-idrisi-scan-doc-${dateTag}`);
+      const filename = `${baseName}.docx`;
       const { blob, sizeBytes } = await buildDocxBlob(
         [
           {
@@ -385,12 +556,11 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
       );
       triggerBlobDownload(blob, filename);
       await onSaveWordDocument(filename, blob, sizeBytes);
-      setSavedToast(
+      showToast(
         isRtl
           ? 'تم تصدير الصفحة داخل ملف Word (.docx) بالصورة والنص بنجاح'
           : 'Exported Word (.docx) with embedded scan image'
       );
-      setTimeout(() => setSavedToast(null), 3500);
     } finally {
       setExporting(false);
     }
@@ -399,19 +569,15 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
   const handleExportCsvFallback = async () => {
     const content = editorText.trim();
     if (!content) return;
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const baseName = sanitizeExportBaseName(customFilename, `al-idrisi-table-${dateTag}`);
     const normalizedCsv = rowsToCsvText(parseTabularText(content));
-    const filename = `al-idrisi-table-${new Date().toISOString().slice(0, 10)}.csv`;
+    const filename = `${baseName}.csv`;
     const { blob, sizeBytes } = buildCsvBlob(normalizedCsv);
     triggerBlobDownload(blob, filename);
     await onSaveCsvDocument(filename, blob, sizeBytes);
-    setSavedToast(isRtl ? 'تم حفظ نسخة CSV المتوافقة مع الجداول' : 'Saved CSV spreadsheet copy');
-    setTimeout(() => setSavedToast(null), 3200);
+    showToast(isRtl ? 'تم حفظ نسخة CSV المتوافقة مع الجداول' : 'Saved CSV spreadsheet copy');
   };
-
-  const parsedTableRows = useMemo(() => {
-    if (outputMode !== 'excel' || !editorText.trim()) return [];
-    return parseTabularText(editorText);
-  }, [editorText, outputMode]);
 
   const exportButtonDisabled = exporting || loading || (!activePage && !editorText.trim());
 
@@ -471,19 +637,40 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
           <p className="text-xs text-slate-500 mt-1 leading-relaxed">
             {outputMode === 'excel'
               ? isRtl
-                ? 'يستخرج الجداول والفواتير والأرقام بدقة عالية إلى ملف Excel حقيقي (.xlsx) مع دعم اللغة العربية واتجاه الجداول.'
-                : 'Automatically extracts tables, invoices & rows into a native Excel (.xlsx) workbook with full Arabic & tabular support.'
+                ? 'استخراج دقيق للأعمدة والصفوف والأرقام والفواتير مع إمكانية تعديل كل خلية قبل التحويل لملف Excel (.xlsx).'
+                : 'Extracts structured rows, headers & numbers into editable cells and native Excel (.xlsx) sheets.'
               : isRtl
-                ? 'استخراج النصوص العربية والإنجليزية بدقة فائقة من الصور والمستندات وتنسيقها لملفات Word (.docx).'
-                : 'High-precision OCR extraction for Arabic and English documents formatted for Word (.docx).'}
+                ? 'قراءة ذكية للنصوص العربية والإنجليزية مع حفظ العناوين والقوائم والجداول داخل مستند Word (.docx).'
+                : 'High-precision bilingual OCR preserving headings, lists & embedded tables into Word (.docx).'}
           </p>
-          <div className="mt-2.5 px-3 py-2 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 text-[11px] font-medium flex items-center gap-1.5">
-            <ScanText className="w-4 h-4 text-teal-700 shrink-0" />
-            <span>
-              {isRtl
-                ? 'محرك ذكاء اصطناعي متطور لقراءة النصوص وضبط الاتجاه والتنسيق تلقائياً'
-                : 'Advanced AI OCR engine automatically aligns text direction, tables & formatting.'}
-            </span>
+        </div>
+
+        {/* Language Hint Selector */}
+        <div className="space-y-1">
+          <label className="block text-[11px] font-semibold text-slate-600">
+            {isRtl ? 'لغة المستند لتحسين دقة القراءة:' : 'Document language focus:'}
+          </label>
+          <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl">
+            {(
+              [
+                { id: 'auto', label: isRtl ? 'تلقائي' : 'Auto' },
+                { id: 'ar', label: isRtl ? 'عربي + أرقام' : 'Arabic' },
+                { id: 'en', label: isRtl ? 'إنجليزي' : 'English' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setOcrLanguageHint(opt.id)}
+                className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                  ocrLanguageHint === opt.id
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -537,7 +724,7 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
               </p>
               <p className="text-xs text-slate-500">
                 {isRtl
-                  ? 'أو اكتب النص يدوياً في المحرر الجانبي وصدّره مباشرة.'
+                  ? 'أو اكتب النص أو الجدول يدوياً في المحرر الجانبي وصدّره مباشرة.'
                   : 'Or type/paste content directly in the editor and export.'}
               </p>
             </div>
@@ -568,7 +755,9 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
             )}
             <span>
               {loading
-                ? t.extracting
+                ? batchProgress
+                  ? `${isRtl ? 'جاري قراءة صفحة' : 'Extracting'} ${batchProgress.current}/${batchProgress.total}...`
+                  : t.extracting
                 : outputMode === 'excel'
                   ? isRtl
                     ? 'إعادة استخراج الجدول تلقائياً'
@@ -626,10 +815,10 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
         )}
       </div>
 
-      {/* Right / Review, Table Preview & Export */}
+      {/* Right / Review, Editable Table Preview & Export */}
       <div className="lg:col-span-7 bg-white border border-slate-200/80 rounded-3xl p-4 sm:p-5 space-y-3.5 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setTextDir((d) => (d === 'rtl' ? 'ltr' : 'rtl'))}
@@ -641,23 +830,45 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
               </span>
             </button>
 
-            {outputMode === 'excel' && parsedTableRows.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setExcelViewMode((m) => (m === 'table' ? 'raw' : 'table'))}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Table2 className="w-3.5 h-3.5" />
-                <span>
-                  {excelViewMode === 'table'
-                    ? isRtl
-                      ? 'تعديل النص الخام CSV'
-                      : 'Edit Raw CSV'
-                    : isRtl
-                      ? 'معاينة الجدول'
-                      : 'Table Preview'}
-                </span>
-              </button>
+            {outputMode === 'excel' && (
+              <>
+                {parsedTableRows.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setExcelViewMode((m) => (m === 'table' ? 'raw' : 'table'))}
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Table2 className="w-3.5 h-3.5" />
+                    <span>
+                      {excelViewMode === 'table'
+                        ? isRtl
+                          ? 'نص خام CSV'
+                          : 'Raw CSV'
+                        : isRtl
+                          ? 'جدول تفاعلي'
+                          : 'Table Grid'}
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleAddRow}
+                  className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{isRtl ? 'صف' : 'Row'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleAddColumn}
+                  className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                >
+                  <Columns3 className="w-3.5 h-3.5" />
+                  <span>{isRtl ? 'عمود' : 'Col'}</span>
+                </button>
+              </>
             )}
 
             <span className="text-xs text-slate-500 font-mono-num">
@@ -723,36 +934,62 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
           <div className="min-h-[260px] rounded-2xl border border-slate-200 bg-slate-50 flex flex-col items-center justify-center gap-2.5 text-slate-600 p-6">
             <Loader2 className="w-7 h-7 animate-spin text-teal-700" />
             <p className="text-sm font-bold text-slate-800">
-              {outputMode === 'excel'
-                ? isRtl
-                  ? 'جاري قراءة الجدول وتجهيز صفوف Excel...'
-                  : 'Extracting table rows for Excel...'
-                : t.extracting}
+              {batchProgress
+                ? `${isRtl ? 'جاري استخراج صفحة' : 'Extracting page'} ${batchProgress.current}/${batchProgress.total}...`
+                : outputMode === 'excel'
+                  ? isRtl
+                    ? 'جاري تحليل الجدول وتجهيز خلايا Excel...'
+                    : 'Extracting table cells for Excel...'
+                  : t.extracting}
             </p>
           </div>
         ) : outputMode === 'excel' && excelViewMode === 'table' && parsedTableRows.length > 0 ? (
-          <div className="border border-slate-200 rounded-2xl overflow-auto max-h-[340px] bg-white">
+          <div className="border border-slate-200 rounded-2xl overflow-auto max-h-[360px] bg-white">
             <table dir={textDir} className="w-full text-xs sm:text-sm border-collapse">
               <tbody>
-                {parsedTableRows.map((row, rIdx) => (
-                  <tr
-                    key={rIdx}
-                    className={
-                      rIdx === 0 && parsedTableRows.length > 1
-                        ? 'bg-teal-50 font-bold text-slate-900 border-b border-teal-200'
-                        : 'border-b border-slate-100 hover:bg-slate-50/70'
-                    }
-                  >
-                    {row.map((cell, cIdx) => (
-                      <td
-                        key={cIdx}
-                        className="px-3 py-2 border-e border-slate-100 last:border-e-0 whitespace-nowrap"
-                      >
-                        {cell}
+                {parsedTableRows.map((row, rIdx) => {
+                  const isHeader = rIdx === 0 && parsedTableRows.length > 1;
+                  return (
+                    <tr
+                      key={rIdx}
+                      className={
+                        isHeader
+                          ? 'bg-emerald-50 font-bold text-slate-900 border-b border-emerald-200'
+                          : 'border-b border-slate-100 hover:bg-slate-50/70'
+                      }
+                    >
+                      <td className="w-8 px-1.5 py-1 text-center text-[10px] text-slate-400 border-e border-slate-100 select-none">
+                        {rIdx + 1}
                       </td>
-                    ))}
-                  </tr>
-                ))}
+                      {row.map((cell, cIdx) => (
+                        <td
+                          key={cIdx}
+                          className="p-0 border-e border-slate-100 last:border-e-0 min-w-[100px]"
+                        >
+                          <input
+                            type="text"
+                            dir={textDir}
+                            value={cell}
+                            onChange={(e) => updateTableCell(rIdx, cIdx, e.target.value)}
+                            className={`w-full px-2.5 py-2 bg-transparent focus:bg-teal-50/60 focus:outline-none text-xs sm:text-sm ${
+                              isHeader ? 'font-bold text-slate-900' : 'text-slate-800'
+                            }`}
+                          />
+                        </td>
+                      ))}
+                      <td className="w-8 px-1 py-1 text-center">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteRow(rIdx)}
+                          title={isRtl ? 'حذف الصف' : 'Delete row'}
+                          className="p-1 text-slate-400 hover:text-rose-600 rounded-md cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -764,14 +1001,37 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
             placeholder={
               outputMode === 'excel'
                 ? isRtl
-                  ? 'ستظهر صفوف الجدول المستخرجة هنا بصيغة CSV، أو اكتب الأعمدة مفصولة بفاصلة أو مسافتين ثم اضغط تحويل إلى Excel...'
-                  : 'Extracted table rows appear here, or type comma/tab-separated rows to export as Excel (.xlsx)...'
+                  ? 'ستظهر صفوف الجدول المستخرجة هنا، أو اضغط "+ صف" أعلاه لإنشاء جدول تفاعلي وتحويله لملف Excel...'
+                  : 'Extracted table rows appear here, or click "+ Row" above to build an interactive sheet...'
                 : t.editorPlaceholder
             }
             rows={13}
             className="w-full p-4 rounded-2xl border border-slate-300 bg-slate-50/50 text-sm sm:text-base text-slate-900 leading-relaxed focus:outline-none focus:border-teal-600 focus:bg-white resize-y"
           />
         )}
+
+        {/* Export filename input */}
+        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+          <label className="text-xs font-semibold text-slate-600 shrink-0">
+            {isRtl ? 'اسم الملف:' : 'File name:'}
+          </label>
+          <div className="flex-1 min-w-[180px] flex items-center border border-slate-300 rounded-xl bg-slate-50/70 px-3 min-h-[40px] focus-within:border-teal-600 focus-within:bg-white">
+            <input
+              type="text"
+              value={customFilename}
+              onChange={(e) => setCustomFilename(e.target.value)}
+              placeholder={
+                outputMode === 'excel'
+                  ? `al-idrisi-excel-${new Date().toISOString().slice(0, 10)}`
+                  : `al-idrisi-word-${new Date().toISOString().slice(0, 10)}`
+              }
+              className="w-full bg-transparent text-xs sm:text-sm text-slate-900 focus:outline-none"
+            />
+            <span className="text-xs font-mono text-slate-400 shrink-0 ms-1.5">
+              {outputMode === 'excel' ? '.xlsx' : '.docx'}
+            </span>
+          </div>
+        </div>
 
         {savedToast && (
           <div className="p-3 rounded-2xl bg-teal-50 border border-teal-200 text-teal-900 text-xs flex flex-wrap items-center justify-between gap-2">
@@ -790,12 +1050,12 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
           <button
             type="button"
             disabled={!editorText.trim()}
             onClick={handleCopy}
-            className="min-h-[48px] px-4 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-900 text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            className="min-h-[48px] px-3 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-900 text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
           >
             {copied ? <Check className="w-4 h-4 text-teal-700" /> : <Copy className="w-4 h-4" />}
             <span>{copied ? t.copied : t.copyText}</span>
@@ -804,8 +1064,8 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
           <button
             type="button"
             disabled={exportButtonDisabled}
-            onClick={() => void handleExportPrimary(false)}
-            className={`min-h-[48px] px-4 py-3 rounded-xl disabled:opacity-40 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+            onClick={() => void handleExportPrimary(false, false)}
+            className={`sm:col-span-2 min-h-[48px] px-4 py-3 rounded-xl disabled:opacity-40 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
               outputMode === 'excel'
                 ? 'bg-emerald-700 hover:bg-emerald-600'
                 : 'bg-teal-700 hover:bg-teal-600'
@@ -820,9 +1080,11 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
             )}
             <span>
               {exporting
-                ? isRtl
-                  ? 'جاري التحويل...'
-                  : 'Converting...'
+                ? batchProgress
+                  ? `${isRtl ? 'جاري تحويل' : 'Converting'} ${batchProgress.current}/${batchProgress.total}...`
+                  : isRtl
+                    ? 'جاري التحويل...'
+                    : 'Converting...'
                 : outputMode === 'excel'
                   ? isRtl
                     ? 'تحويل وحفظ Excel (.xlsx)'
@@ -834,23 +1096,41 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
           </button>
         </div>
 
-        {/* Secondary Actions: Multi-Page Word / Image-Embedded Word / CSV */}
+        {/* Secondary Actions: Multi-Page Word / Multi-Sheet Excel / Share / Image-Embedded Word / CSV */}
         <div className="flex flex-wrap items-center gap-2">
-          {outputMode === 'word' && pages.length > 1 && (
+          {pages.length > 1 && (
             <button
               type="button"
               disabled={exporting || loading}
-              onClick={() => void handleExportPrimary(true)}
+              onClick={() => void handleExportPrimary(true, false)}
               className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
-              <FileText className="w-3.5 h-3.5 text-teal-400" />
+              {outputMode === 'excel' ? (
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <FileText className="w-3.5 h-3.5 text-teal-400" />
+              )}
               <span>
-                {isRtl
-                  ? `تحويل كل الصفحات (${pages.length}) إلى Word واحد`
-                  : `Convert All ${pages.length} Pages to Word`}
+                {outputMode === 'excel'
+                  ? isRtl
+                    ? `تحويل كل الصفحات (${pages.length}) إلى ملف Excel متعدد الأوراق`
+                    : `Convert All ${pages.length} Pages to Multi-Sheet Excel`
+                  : isRtl
+                    ? `تحويل كل الصفحات (${pages.length}) إلى Word واحد`
+                    : `Convert All ${pages.length} Pages to Word`}
               </span>
             </button>
           )}
+
+          <button
+            type="button"
+            disabled={exportButtonDisabled}
+            onClick={() => void handleExportPrimary(pages.length > 1, true)}
+            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Share2 className="w-3.5 h-3.5 text-teal-700" />
+            <span>{isRtl ? 'مشاركة الملف مباشرة' : 'Share File'}</span>
+          </button>
 
           {outputMode === 'word' && activePage && (
             <button

@@ -1,7 +1,8 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
+  CheckSquare,
   Cloud,
   CloudOff,
   CloudUpload,
@@ -16,6 +17,7 @@ import {
   List,
   Lock,
   Minimize2,
+  MoreVertical,
   Pencil,
   Plus,
   Printer,
@@ -23,6 +25,7 @@ import {
   Search,
   Share2,
   SlidersHorizontal,
+  Square,
   Trash2,
   Unlock,
 } from 'lucide-react';
@@ -74,7 +77,19 @@ interface FilesViewProps {
   onProtectedDocAction: (doc: SavedDocumentRecord, action: 'download' | 'share') => void;
 }
 
-type FileFilterTab = 'all' | 'pdf' | 'docx' | 'csv' | 'id-card';
+type FileFilterTab = 'all' | 'batches' | 'pdf' | 'docx' | 'csv' | 'id-card';
+
+type UnifiedItem =
+  | { kind: 'batch'; timestamp: number; batch: ScanBatchFolder }
+  | { kind: 'doc'; timestamp: number; doc: SavedDocumentRecord };
+
+function formatDateTimeCompact(ts: number, isRtl: boolean): string {
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const datePart = `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+  const timePart = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return isRtl ? `${datePart} ${timePart}` : `${datePart} ${timePart}`;
+}
 
 export const FilesView: React.FC<FilesViewProps> = ({
   lang,
@@ -97,7 +112,6 @@ export const FilesView: React.FC<FilesViewProps> = ({
   onDeleteScanBatch,
   onPrintScanBatch,
   onPrintSavedDoc,
-  onStartRetakePage,
   onEditPage,
   onUploadSingleDoc,
   onRecompressDoc,
@@ -112,16 +126,18 @@ export const FilesView: React.FC<FilesViewProps> = ({
   const [search, setSearch] = useState(initialSearch);
   const [filter, setFilter] = useState<FileFilterTab>('all');
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'list' | 'grid'>('grid');
+  const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [sortNewest, setSortNewest] = useState(true);
   const [showNewFolderBox, setShowNewFolderBox] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [confirmDeleteBatchId, setConfirmDeleteBatchId] = useState<string | null>(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [renamingDocId, setRenamingDocId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [renamingBatchId, setRenamingBatchId] = useState<string | null>(null);
   const [renameBatchDraft, setRenameBatchDraft] = useState('');
+  const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
+  const [multiSelect, setMultiSelect] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -136,37 +152,77 @@ export const FilesView: React.FC<FilesViewProps> = ({
     setShowNewFolderBox(false);
   };
 
-  const filteredDocs = savedDocs
-    .filter((d) => {
-      if (selectedFolderId && d.folderId !== selectedFolderId) return false;
-      if (filter === 'pdf' && d.format !== 'pdf') return false;
-      if (filter === 'docx' && d.format !== 'docx') return false;
-      if (filter === 'csv' && d.format !== 'csv' && d.format !== 'xlsx') return false;
-      if (filter === 'id-card' && d.category !== 'id-card') return false;
-      if (search.trim() && !d.name.toLowerCase().includes(search.trim().toLowerCase())) {
-        return false;
-      }
-      return true;
-    })
-    .sort((a, b) => (sortNewest ? b.createdAt - a.createdAt : a.createdAt - b.createdAt));
+  const filteredDocs = useMemo(
+    () =>
+      savedDocs.filter((d) => {
+        if (filter === 'batches') return false;
+        if (selectedFolderId && d.folderId !== selectedFolderId) return false;
+        if (filter === 'pdf' && d.format !== 'pdf') return false;
+        if (filter === 'docx' && d.format !== 'docx') return false;
+        if (filter === 'csv' && d.format !== 'csv' && d.format !== 'xlsx') return false;
+        if (filter === 'id-card' && d.category !== 'id-card') return false;
+        if (search.trim() && !d.name.toLowerCase().includes(search.trim().toLowerCase())) {
+          return false;
+        }
+        return true;
+      }),
+    [filter, savedDocs, search, selectedFolderId]
+  );
 
-  const filteredBatches = scanBatches
-    .filter((b) => {
-      if (b.pages.length === 0) return false;
-      if (search.trim() && !b.name.toLowerCase().includes(search.trim().toLowerCase())) {
-        return false;
-      }
-      return true;
-    })
-    .sort((a, b) => (sortNewest ? b.updatedAt - a.updatedAt : a.updatedAt - b.updatedAt));
+  const filteredBatches = useMemo(
+    () =>
+      scanBatches.filter((b) => {
+        if (b.pages.length === 0) return false;
+        if (selectedFolderId !== null) return false;
+        if (filter !== 'all' && filter !== 'batches' && filter !== 'id-card') return false;
+        if (filter === 'id-card' && !b.pages.some((p) => p.cardRole !== 'none')) return false;
+        if (search.trim() && !b.name.toLowerCase().includes(search.trim().toLowerCase())) {
+          return false;
+        }
+        return true;
+      }),
+    [filter, scanBatches, search, selectedFolderId]
+  );
+
+  const unifiedItems = useMemo<UnifiedItem[]>(() => {
+    const list: UnifiedItem[] = [
+      ...filteredBatches.map(
+        (batch): UnifiedItem => ({ kind: 'batch', timestamp: batch.updatedAt, batch })
+      ),
+      ...filteredDocs.map(
+        (doc): UnifiedItem => ({ kind: 'doc', timestamp: doc.createdAt, doc })
+      ),
+    ];
+    list.sort((a, b) => (sortNewest ? b.timestamp - a.timestamp : a.timestamp - b.timestamp));
+    return list;
+  }, [filteredBatches, filteredDocs, sortNewest]);
 
   const filterButtons: { id: FileFilterTab; label: string }[] = [
     { id: 'all', label: isRtl ? 'الكل' : 'All' },
+    { id: 'batches', label: isRtl ? 'مجلدات المسح' : 'Scan Folders' },
     { id: 'pdf', label: 'PDF' },
     { id: 'docx', label: 'Word' },
     { id: 'csv', label: 'Excel' },
     { id: 'id-card', label: isRtl ? 'بطاقة هوية' : 'ID Card' },
   ];
+
+  const toggleSelectKey = (key: string) => {
+    setSelectedKeys((prev) =>
+      prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]
+    );
+  };
+
+  const handleBulkDeleteSelected = async () => {
+    for (const key of selectedKeys) {
+      if (key.startsWith('batch:')) {
+        await onDeleteScanBatch(key.slice(6));
+      } else if (key.startsWith('doc:')) {
+        await onDeleteDoc(key.slice(4));
+      }
+    }
+    setSelectedKeys([]);
+    setMultiSelect(false);
+  };
 
   return (
     <div className="space-y-4">
@@ -212,7 +268,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
         }}
       />
 
-      {/* Search + Cloud Sync Header (Matches Screenshot 3) */}
+      {/* Search + Cloud Sync Header (Matches Screenshot 2) */}
       <div className="flex items-center gap-2.5">
         <div className="flex-1 relative">
           <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
@@ -233,7 +289,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
           {googleUser && effectiveOnline ? (
             <Cloud className="w-5 h-5 text-sky-600" />
           ) : (
-            <CloudOff className="w-5 h-5 text-slate-500" />
+            <CloudOff className="w-5 h-5 text-amber-500" />
           )}
           <span className="text-xs font-semibold text-slate-700 hidden sm:inline">
             {isRtl ? 'المزامنة' : 'Sync'}
@@ -241,7 +297,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
         </button>
       </div>
 
-      {/* 3 Quick Top Cards: Create Folder, Import Photos, Import Files */}
+      {/* 3 Quick Top Cards: Create Folder, Import Photos, Import Files (Matches Screenshot 2) */}
       <div className="grid grid-cols-3 gap-2.5">
         <button
           type="button"
@@ -290,253 +346,28 @@ export const FilesView: React.FC<FilesViewProps> = ({
           />
           <button
             type="submit"
-            className="min-h-[42px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-semibold"
+            className="min-h-[42px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-semibold cursor-pointer"
           >
             {isRtl ? 'إنشاء' : 'Create'}
           </button>
         </form>
       )}
 
-      {/* Auto-Saved Scan Batch Folders Section */}
-      {filteredBatches.length > 0 && selectedFolderId === null && filter === 'all' && (
-        <section className="bg-white border border-slate-200/80 rounded-3xl p-4 space-y-3.5 shadow-xs">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <FolderOpen className="w-5 h-5 text-teal-700 shrink-0" />
-              <h2 className="text-base font-bold text-slate-900">
-                {isRtl ? 'مجلدات الصور الملتقطة والمستوردة' : 'Auto-Saved Scan Folders'}
-              </h2>
-              <span className="text-xs font-mono-num text-teal-700 font-bold">
-                ({filteredBatches.length})
-              </span>
-            </div>
-            <span className="text-[11px] text-slate-500 hidden sm:inline">
-              {isRtl
-                ? 'يمكنك التعديل أو إضافة صور أو إعادة التقاط أي صورة أو الطباعة مباشرة'
-                : 'Open to edit, append photos, retake any page, or print anytime'}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {filteredBatches.map((batch) => {
-              const isActive = batch.id === activeBatchId;
-              const isDeleting = confirmDeleteBatchId === batch.id;
-              return (
-                <div
-                  key={batch.id}
-                  className={`p-3.5 rounded-2xl border flex flex-col justify-between gap-3 transition-colors ${
-                    isActive
-                      ? 'border-teal-600 bg-teal-50/75 ring-1 ring-teal-500/25'
-                      : 'border-slate-200 bg-slate-50/50 hover:border-slate-300'
-                  }`}
-                >
-                  {/* Folder Top Header + Rename */}
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      {renamingBatchId === batch.id ? (
-                        <form
-                          onSubmit={async (e) => {
-                            e.preventDefault();
-                            const trimmed = renameBatchDraft.trim();
-                            if (trimmed && trimmed !== batch.name) {
-                              await onRenameScanBatch(batch.id, trimmed);
-                            }
-                            setRenamingBatchId(null);
-                          }}
-                          className="flex items-center gap-1"
-                        >
-                          <input
-                            type="text"
-                            autoFocus
-                            value={renameBatchDraft}
-                            onChange={(e) => setRenameBatchDraft(e.target.value)}
-                            onBlur={async () => {
-                              const trimmed = renameBatchDraft.trim();
-                              if (trimmed && trimmed !== batch.name) {
-                                await onRenameScanBatch(batch.id, trimmed);
-                              }
-                              setRenamingBatchId(null);
-                            }}
-                            className="w-full min-h-[32px] px-2 rounded-lg border border-teal-600 text-xs font-bold text-slate-900 focus:outline-none bg-white"
-                          />
-                        </form>
-                      ) : (
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <p className="text-sm font-bold text-slate-900 truncate">{batch.name}</p>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRenameBatchDraft(batch.name);
-                              setRenamingBatchId(batch.id);
-                            }}
-                            aria-label={isRtl ? 'إعادة تسمية المجلد' : 'Rename folder'}
-                            className="text-slate-400 hover:text-teal-700 shrink-0 cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      )}
-                      <p className="text-[11px] text-slate-500 mt-0.5 font-mono-num">
-                        {batch.pages.length}{' '}
-                        {isRtl ? (batch.pages.length === 1 ? 'صفحة' : 'صفحات') : 'pages'} ·{' '}
-                        {new Date(batch.updatedAt).toLocaleDateString(isRtl ? 'ar-EG' : 'en-US')}
-                        {isActive && (
-                          <span className="text-teal-700 font-bold">
-                            {' '}
-                            · {isRtl ? 'مفتوح الآن' : 'Active'}
-                          </span>
-                        )}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Mini Page Strip (Click thumbnail to edit, Camera icon to retake specific page!) */}
-                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                    {batch.pages.slice(0, 8).map((pg, idx) => (
-                      <div key={pg.id} className="relative shrink-0 group">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onOpenScanBatch(batch.id, 'edit');
-                            onEditPage(pg.id);
-                          }}
-                          title={`${pg.title} (${idx + 1})`}
-                          className="block rounded-xl overflow-hidden border border-slate-200 bg-white cursor-pointer"
-                        >
-                          <img
-                            src={pg.processedDataUrl}
-                            alt={pg.title}
-                            className="w-12 h-16 object-cover"
-                          />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onStartRetakePage(pg.id, batch.id)}
-                          title={isRtl ? `إعادة التقاط: ${pg.title}` : `Retake ${pg.title}`}
-                          className="absolute -bottom-1 -end-1 w-6 h-6 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-sm flex items-center justify-center cursor-pointer"
-                        >
-                          <Camera className="w-3 h-3" />
-                        </button>
-                      </div>
-                    ))}
-                    {batch.pages.length > 8 && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenScanBatch(batch.id, 'batch-review')}
-                        className="w-12 h-16 rounded-xl border border-dashed border-slate-300 bg-white text-xs font-mono-num font-bold text-slate-600 flex items-center justify-center shrink-0 cursor-pointer"
-                      >
-                        +{batch.pages.length - 8}
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Batch Folder Actions */}
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-200/70">
-                    <button
-                      type="button"
-                      onClick={() => onOpenScanBatch(batch.id, 'edit')}
-                      className="min-h-[36px] px-2.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                    >
-                      <SlidersHorizontal className="w-3.5 h-3.5" />
-                      <span>{isRtl ? 'تعديل' : 'Edit'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => onOpenScanBatch(batch.id, 'capture')}
-                      title={isRtl ? 'التقاط صور إضافية لهذا المجلد' : 'Capture more to folder'}
-                      className="min-h-[36px] px-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                    >
-                      <Camera className="w-3.5 h-3.5 text-teal-700" />
-                      <span>{isRtl ? 'كاميرا' : 'Camera'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        appendTargetBatchIdRef.current = batch.id;
-                        appendBatchInputRef.current?.click();
-                      }}
-                      title={isRtl ? 'إضافة صور من الجهاز لهذا المجلد' : 'Add gallery photos'}
-                      className="min-h-[36px] px-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5 text-teal-700" />
-                      <span>{isRtl ? 'إضافة صور' : 'Add'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => onPrintScanBatch(batch.id)}
-                      title={isRtl ? 'طباعة المجلد' : 'Print Folder'}
-                      className="min-h-[36px] min-w-[36px] px-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      <Printer className="w-3.5 h-3.5 text-teal-700" />
-                      <span>{isRtl ? 'طباعة' : 'Print'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => onOpenScanBatch(batch.id, 'export')}
-                      title={isRtl ? 'تصدير PDF' : 'Export PDF'}
-                      className="min-h-[36px] px-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                    >
-                      <FileDown className="w-3.5 h-3.5 text-rose-600" />
-                      <span>PDF</span>
-                    </button>
-
-                    {isDeleting ? (
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            setConfirmDeleteBatchId(null);
-                            await onDeleteScanBatch(batch.id);
-                          }}
-                          className="min-h-[34px] px-2 rounded-lg bg-rose-600 text-white text-[11px] font-semibold cursor-pointer"
-                        >
-                          {isRtl ? 'حذف' : 'Delete'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteBatchId(null)}
-                          className="min-h-[34px] px-2 rounded-lg bg-slate-200 text-slate-800 text-[11px] cursor-pointer"
-                        >
-                          {isRtl ? 'إلغاء' : 'Cancel'}
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteBatchId(batch.id)}
-                        aria-label={isRtl ? 'حذف المجلد' : 'Delete folder'}
-                        className="min-h-[36px] min-w-[36px] rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 flex items-center justify-center cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* Main Files List Container */}
-      <div className="bg-white border border-slate-200/80 rounded-3xl p-4 space-y-4 shadow-xs">
-        {/* Header Row: Total Count + View Mode & Sort */}
+      {/* Main Clean Files List Container (Matches Screenshot 2) */}
+      <div className="bg-white border border-slate-200/80 rounded-3xl p-4 space-y-3.5 shadow-xs">
+        {/* Header Row: Total Count + Toolbar Icons */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <h2 className="text-base font-bold text-slate-900">
+            <h2 className="text-base sm:text-lg font-display font-bold text-slate-900">
               {selectedFolderId
                 ? folders.find((f) => f.id === selectedFolderId)?.name ||
                   (isRtl ? 'المجلد' : 'Folder')
                 : isRtl
                   ? 'الكل'
-                  : 'All Files'}
+                  : 'All'}
             </h2>
-            <span className="text-xs font-mono-num text-slate-500">
-              ({filteredDocs.length + (selectedFolderId ? 0 : pages.length > 0 ? 1 : 0)})
+            <span className="text-xs font-mono-num text-slate-500 font-semibold">
+              ({unifiedItems.length})
             </span>
           </div>
 
@@ -544,7 +375,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
             <button
               type="button"
               onClick={() => onOpenPdfTools('merge')}
-              className="min-h-[38px] px-2.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+              className="min-h-[36px] px-2.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-semibold hidden sm:flex items-center gap-1 cursor-pointer"
             >
               <Layers className="w-3.5 h-3.5" />
               <span>{isRtl ? 'دمج PDF' : 'Merge PDF'}</span>
@@ -552,35 +383,54 @@ export const FilesView: React.FC<FilesViewProps> = ({
             <button
               type="button"
               onClick={() => onOpenPdfTools('extract')}
-              className="min-h-[38px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+              className="min-h-[36px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold hidden sm:flex items-center gap-1 cursor-pointer"
             >
               <Scissors className="w-3.5 h-3.5 text-teal-700" />
-              <span>{isRtl ? 'استخراج PDF' : 'Extract'}</span>
+              <span>{isRtl ? 'استخراج' : 'Extract'}</span>
             </button>
+
             <button
               type="button"
               onClick={() => setSortNewest((s) => !s)}
-              className="min-h-[38px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-700"
+              title={sortNewest ? (isRtl ? 'الأحدث أولاً' : 'Newest') : isRtl ? 'الأقدم أولاً' : 'Oldest'}
+              className="min-h-[36px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-700 cursor-pointer"
             >
               {sortNewest
                 ? isRtl
-                  ? 'الأحدث أولاً'
+                  ? 'الأحدث'
                   : 'Newest'
                 : isRtl
-                  ? 'الأقدم أولاً'
+                  ? 'الأقدم'
                   : 'Oldest'}
             </button>
+
             <button
               type="button"
               onClick={() => setViewMode((v) => (v === 'list' ? 'grid' : 'list'))}
               aria-label={isRtl ? 'تبديل العرض' : 'Toggle View'}
-              className="min-h-[38px] min-w-[38px] rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center"
+              className="min-h-[36px] min-w-[36px] rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
             >
               {viewMode === 'list' ? (
                 <LayoutGrid className="w-4 h-4" />
               ) : (
                 <List className="w-4 h-4" />
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMultiSelect((m) => !m);
+                if (multiSelect) setSelectedKeys([]);
+              }}
+              aria-label={isRtl ? 'تحديد متعدد' : 'Multi-select'}
+              className={`min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
+                multiSelect
+                  ? 'bg-teal-700 text-white'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+              }`}
+            >
+              <CheckSquare className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -592,10 +442,10 @@ export const FilesView: React.FC<FilesViewProps> = ({
               key={btn.id}
               type="button"
               onClick={() => setFilter(btn.id)}
-              className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold shrink-0 transition-colors cursor-pointer ${
+              className={`min-h-[36px] px-3.5 py-1 rounded-xl text-xs font-bold shrink-0 transition-colors cursor-pointer ${
                 filter === btn.id
                   ? 'bg-teal-700 text-white shadow-xs'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
               }`}
             >
               {btn.label}
@@ -603,29 +453,20 @@ export const FilesView: React.FC<FilesViewProps> = ({
           ))}
         </div>
 
-        {/* Folder Grid / Strip */}
+        {/* Custom Folders Strip (if user created custom folders) */}
         {folders.length > 0 && (
-          <div
-            className={
-              viewMode === 'grid' && selectedFolderId === null
-                ? 'grid grid-cols-2 sm:grid-cols-4 gap-2'
-                : 'flex items-center gap-2 overflow-x-auto pb-1'
-            }
-          >
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
             <button
               type="button"
               onClick={() => setSelectedFolderId(null)}
-              className={`min-h-[42px] px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-1.5 shrink-0 cursor-pointer ${
+              className={`min-h-[38px] px-3 py-1 rounded-xl border text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer ${
                 selectedFolderId === null
-                  ? 'border-teal-700 bg-teal-50 text-teal-950 font-bold ring-1 ring-teal-600/20'
+                  ? 'border-teal-700 bg-teal-50 text-teal-950 font-bold'
                   : 'border-slate-200 text-slate-800 hover:bg-slate-50'
               }`}
             >
-              <span className="flex items-center gap-1.5">
-                <Folder className="w-4 h-4" />
-                <span>{isRtl ? 'كل المجلدات' : 'All Folders'}</span>
-              </span>
-              <span className="font-mono-num text-[11px] text-slate-500">{savedDocs.length}</span>
+              <Folder className="w-3.5 h-3.5" />
+              <span>{isRtl ? 'الكل' : 'All'}</span>
             </button>
             {folders.map((folder) => {
               const count = savedDocs.filter((d) => d.folderId === folder.id).length;
@@ -634,24 +475,61 @@ export const FilesView: React.FC<FilesViewProps> = ({
                   key={folder.id}
                   type="button"
                   onClick={() => setSelectedFolderId(folder.id)}
-                  className={`min-h-[42px] px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-1.5 shrink-0 cursor-pointer ${
+                  className={`min-h-[38px] px-3 py-1 rounded-xl border text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer ${
                     selectedFolderId === folder.id
-                      ? 'border-teal-700 bg-teal-50 text-teal-950 font-bold ring-1 ring-teal-600/20'
+                      ? 'border-teal-700 bg-teal-50 text-teal-950 font-bold'
                       : 'border-slate-200 text-slate-800 hover:bg-slate-50'
                   }`}
                 >
-                  <span className="flex items-center gap-1.5 min-w-0">
-                    <Folder className="w-4 h-4 text-sky-600 shrink-0" />
-                    <span className="truncate">{folder.name}</span>
-                  </span>
-                  <span className="font-mono-num text-[11px] text-slate-500">{count}</span>
+                  <Folder className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                  <span className="truncate max-w-[120px]">{folder.name}</span>
+                  <span className="font-mono-num text-[11px] text-slate-500">({count})</span>
                 </button>
               );
             })}
           </div>
         )}
 
-        {/* Active Unlinked Scan Session Fallback Row (only if not represented in scanBatches) */}
+        {/* Multi-select Bulk Actions Bar */}
+        {multiSelect && selectedKeys.length > 0 && (
+          <div className="rounded-2xl bg-teal-50 border border-teal-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold text-teal-900">
+              {isRtl
+                ? `تم تحديد ${selectedKeys.length} عنصر`
+                : `${selectedKeys.length} selected`}
+            </span>
+            <div className="flex items-center gap-1.5">
+              {selectedKeys.length === 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const only = selectedKeys[0];
+                    if (only.startsWith('batch:')) {
+                      onPrintScanBatch(only.slice(6));
+                    } else if (only.startsWith('doc:')) {
+                      const d = savedDocs.find((x) => x.id === only.slice(4));
+                      if (d) void onPrintSavedDoc(d);
+                    }
+                  }}
+                  className="min-h-[34px] px-3 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>{isRtl ? 'طباعة المحدد' : 'Print'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleBulkDeleteSelected}
+                className="min-h-[34px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isRtl ? 'حذف المحدد' : 'Delete'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Active Unlinked Scan Session Fallback Row */}
         {!selectedFolderId && filter === 'all' && pages.length > 0 && !activeBatchId && (
           <div className="p-3 rounded-2xl border border-teal-200 bg-teal-50/40 flex items-center justify-between gap-3">
             <div
@@ -677,51 +555,442 @@ export const FilesView: React.FC<FilesViewProps> = ({
             <button
               type="button"
               onClick={onOpenExport}
-              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-semibold shrink-0"
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-semibold shrink-0 cursor-pointer"
             >
               {isRtl ? 'تصدير PDF' : 'Export PDF'}
             </button>
           </div>
         )}
 
-        {/* Saved Files List / Grid */}
-        {filteredDocs.length === 0 && (pages.length === 0 || selectedFolderId !== null || filter !== 'all') ? (
+        {/* Unified CamScanner-style File & Folder List/Grid (Matches Screenshot 2!) */}
+        {unifiedItems.length === 0 ? (
           <div className="py-10 text-center text-sm text-slate-500 border border-dashed border-slate-200 rounded-2xl">
-            {isRtl ? 'لا توجد ملفات مطابقة حالياً.' : 'No matching files found.'}
+            {isRtl ? 'لا توجد ملفات أو مجلدات مطابقة حالياً.' : 'No matching files or folders found.'}
           </div>
-        ) : (
-          <div
-            className={
-              viewMode === 'grid'
-                ? 'grid grid-cols-2 sm:grid-cols-3 gap-3'
-                : 'divide-y divide-slate-100'
-            }
-          >
-            {filteredDocs.map((doc) => {
-              const isConfirming = confirmDeleteId === doc.id;
+        ) : viewMode === 'grid' ? (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+            {unifiedItems.map((item) => {
+              if (item.kind === 'batch') {
+                const batch = item.batch;
+                const itemKey = `batch:${batch.id}`;
+                const isSelected = selectedKeys.includes(itemKey);
+                const coverUrl = batch.pages[0]?.processedDataUrl;
+                return (
+                  <div
+                    key={itemKey}
+                    className={`rounded-2xl border bg-white p-2.5 flex flex-col justify-between gap-2 transition-all hover:shadow-sm ${
+                      isSelected ? 'border-teal-600 ring-2 ring-teal-500/25' : 'border-slate-200'
+                    }`}
+                  >
+                    <div
+                      onClick={() => {
+                        if (multiSelect) {
+                          toggleSelectKey(itemKey);
+                        } else {
+                          onOpenScanBatch(batch.id, 'batch-review');
+                        }
+                      }}
+                      className="relative aspect-[3/4] rounded-xl overflow-hidden border border-slate-200 bg-slate-50 cursor-pointer"
+                    >
+                      {coverUrl && (
+                        <img
+                          src={coverUrl}
+                          alt={batch.name}
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                      <span className="absolute bottom-1.5 start-1.5 px-1.5 py-0.5 rounded-md bg-slate-900/80 text-white text-[10px] font-mono-num font-bold flex items-center gap-1">
+                        <FolderOpen className="w-3 h-3 text-teal-400" />
+                        <span>{batch.pages.length}</span>
+                      </span>
+                    </div>
+
+                    <div className="min-w-0">
+                      <p
+                        onClick={() => onOpenScanBatch(batch.id, 'batch-review')}
+                        className="text-xs font-bold text-slate-900 truncate cursor-pointer"
+                      >
+                        {batch.name}
+                      </p>
+                      <p className="text-[10px] text-slate-500 font-mono-num mt-0.5">
+                        {formatDateTimeCompact(batch.updatedAt, isRtl)}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => onPrintScanBatch(batch.id)}
+                        className="flex-1 min-h-[32px] rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>{isRtl ? 'طباعة' : 'Print'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenScanBatch(batch.id, 'batch-review')}
+                        className="min-h-[32px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                      >
+                        {isRtl ? 'فتح' : 'Open'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              }
+
+              const doc = item.doc;
+              const itemKey = `doc:${doc.id}`;
+              const isSelected = selectedKeys.includes(itemKey);
               return (
                 <div
-                  key={doc.id}
-                  className={
-                    viewMode === 'grid'
-                      ? 'p-3 rounded-2xl border border-slate-200 flex flex-col justify-between gap-2.5'
-                      : 'py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3'
-                  }
+                  key={itemKey}
+                  className={`rounded-2xl border bg-white p-2.5 flex flex-col justify-between gap-2 ${
+                    isSelected ? 'border-teal-600 ring-2 ring-teal-500/25' : 'border-slate-200'
+                  }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    onClick={() => {
+                      if (multiSelect) {
+                        toggleSelectKey(itemKey);
+                      } else if (doc.format === 'pdf') {
+                        void onPrintSavedDoc(doc);
+                      } else {
+                        onProtectedDocAction(doc, 'download');
+                      }
+                    }}
+                    className="relative aspect-[3/4] rounded-xl overflow-hidden border border-slate-200 bg-slate-50 flex items-center justify-center cursor-pointer"
+                  >
                     {doc.isLocked ? (
-                      <div className="w-12 h-14 rounded-xl flex items-center justify-center shrink-0 border border-amber-200 bg-amber-50 text-amber-700">
+                      <Lock className="w-7 h-7 text-amber-600" />
+                    ) : doc.thumbnailUrl ? (
+                      <img src={doc.thumbnailUrl} alt={doc.name} className="w-full h-full object-cover" />
+                    ) : doc.format === 'pdf' ? (
+                      <FileDown className="w-8 h-8 text-rose-500" />
+                    ) : doc.format === 'csv' || doc.format === 'xlsx' ? (
+                      <FileSpreadsheet className="w-8 h-8 text-emerald-600" />
+                    ) : (
+                      <FileText className="w-8 h-8 text-sky-600" />
+                    )}
+                    <span className="absolute bottom-1.5 start-1.5 px-1.5 py-0.5 rounded bg-slate-900/75 text-white text-[10px] font-mono-num uppercase">
+                      {doc.format}
+                    </span>
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 truncate">{doc.name}</p>
+                    <p className="text-[10px] text-slate-500 font-mono-num mt-0.5">
+                      {formatBytes(doc.sizeBytes)}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-100">
+                    {doc.format === 'pdf' && (
+                      <button
+                        type="button"
+                        onClick={() => onPrintSavedDoc(doc)}
+                        className="flex-1 min-h-[32px] rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>{isRtl ? 'طباعة' : 'Print'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onProtectedDocAction(doc, 'download')}
+                      className="min-h-[32px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold flex items-center justify-center cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          /* Clean CamScanner List View (Exact Match to Screenshot 2) */
+          <div className="divide-y divide-slate-100">
+            {unifiedItems.map((item) => {
+              if (item.kind === 'batch') {
+                const batch = item.batch;
+                const itemKey = `batch:${batch.id}`;
+                const isActive = batch.id === activeBatchId;
+                const isSelected = selectedKeys.includes(itemKey);
+                const isMenuOpen = openMenuKey === itemKey;
+                const isConfirmingDelete = confirmDeleteKey === itemKey;
+                const coverUrl = batch.pages[0]?.processedDataUrl;
+
+                return (
+                  <div
+                    key={itemKey}
+                    className={`py-3 px-1 flex items-center justify-between gap-3 relative transition-colors ${
+                      isActive ? 'bg-teal-50/40 rounded-xl px-2' : ''
+                    }`}
+                  >
+                    {/* Start: Thumbnail + Title + Date & Page Count */}
+                    <div
+                      onClick={() => {
+                        if (renamingBatchId === batch.id) return;
+                        if (multiSelect) {
+                          toggleSelectKey(itemKey);
+                        } else {
+                          onOpenScanBatch(batch.id, 'batch-review');
+                        }
+                      }}
+                      className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer"
+                    >
+                      <div className="relative w-14 h-16 rounded-xl overflow-hidden border border-slate-200 bg-white shrink-0">
+                        {coverUrl && (
+                          <img
+                            src={coverUrl}
+                            alt={batch.name}
+                            className="w-full h-full object-cover"
+                          />
+                        )}
+                        <span className="absolute bottom-1 start-1 w-4 h-4 rounded-full bg-teal-600 text-white flex items-center justify-center shadow-xs">
+                          <FolderOpen className="w-2.5 h-2.5" />
+                        </span>
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        {renamingBatchId === batch.id ? (
+                          <form
+                            onClick={(e) => e.stopPropagation()}
+                            onSubmit={async (e) => {
+                              e.preventDefault();
+                              const trimmed = renameBatchDraft.trim();
+                              if (trimmed && trimmed !== batch.name) {
+                                await onRenameScanBatch(batch.id, trimmed);
+                              }
+                              setRenamingBatchId(null);
+                            }}
+                            className="flex items-center gap-1"
+                          >
+                            <input
+                              type="text"
+                              autoFocus
+                              value={renameBatchDraft}
+                              onChange={(e) => setRenameBatchDraft(e.target.value)}
+                              onBlur={async () => {
+                                const trimmed = renameBatchDraft.trim();
+                                if (trimmed && trimmed !== batch.name) {
+                                  await onRenameScanBatch(batch.id, trimmed);
+                                }
+                                setRenamingBatchId(null);
+                              }}
+                              className="w-full min-h-[32px] px-2 rounded-lg border border-teal-600 text-xs font-bold text-slate-900 focus:outline-none bg-white"
+                            />
+                          </form>
+                        ) : (
+                          <p className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                            {batch.name}
+                          </p>
+                        )}
+                        <div className="flex items-center gap-2 text-xs text-slate-500 mt-1 font-mono-num">
+                          <span>{formatDateTimeCompact(batch.updatedAt, isRtl)}</span>
+                          <span>|</span>
+                          <span className="inline-flex items-center gap-1 text-slate-600 font-semibold">
+                            <Layers className="w-3 h-3 text-slate-400" />
+                            <span>{batch.pages.length}</span>
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Trailing: Direct Print + More Menu / Checkbox (Matches Screenshot 2) */}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {isConfirmingDelete ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setConfirmDeleteKey(null);
+                              await onDeleteScanBatch(batch.id);
+                            }}
+                            className="min-h-[34px] px-2.5 rounded-lg bg-rose-600 text-white text-xs font-bold cursor-pointer"
+                          >
+                            {isRtl ? 'حذف' : 'Delete'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteKey(null)}
+                            className="min-h-[34px] px-2 rounded-lg bg-slate-200 text-slate-800 text-xs cursor-pointer"
+                          >
+                            {isRtl ? 'إلغاء' : 'Cancel'}
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onPrintScanBatch(batch.id)}
+                            title={isRtl ? 'طباعة المجلد' : 'Print Folder'}
+                            className="w-9 h-9 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-700 flex items-center justify-center cursor-pointer"
+                          >
+                            <Printer className="w-4 h-4" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => toggleSelectKey(itemKey)}
+                            aria-label={isRtl ? 'تحديد' : 'Select'}
+                            className="w-9 h-9 rounded-xl hover:bg-slate-100 text-slate-400 flex items-center justify-center cursor-pointer"
+                          >
+                            {isSelected ? (
+                              <CheckSquare className="w-4 h-4 text-teal-700" />
+                            ) : (
+                              <Square className="w-4 h-4" />
+                            )}
+                          </button>
+
+                          <div className="relative">
+                            <button
+                              type="button"
+                              onClick={() => setOpenMenuKey(isMenuOpen ? null : itemKey)}
+                              aria-label={isRtl ? 'خيارات المجلد' : 'Folder options'}
+                              className="w-8 h-9 rounded-xl hover:bg-slate-100 text-slate-500 flex items-center justify-center cursor-pointer"
+                            >
+                              <MoreVertical className="w-4 h-4" />
+                            </button>
+                            {isMenuOpen && (
+                              <div className="absolute end-0 top-10 w-48 bg-white rounded-2xl border border-slate-200 shadow-xl py-1.5 z-30">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    onOpenScanBatch(batch.id, 'batch-review');
+                                  }}
+                                  className="w-full px-3 py-2 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <FolderOpen className="w-3.5 h-3.5 text-teal-700" />
+                                  <span>{isRtl ? 'فتح وعرض الصفحات' : 'Open Folder'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    onOpenScanBatch(batch.id, 'edit');
+                                  }}
+                                  className="w-full px-3 py-2 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <SlidersHorizontal className="w-3.5 h-3.5 text-teal-700" />
+                                  <span>{isRtl ? 'تعديل الصور' : 'Edit Photos'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    onOpenScanBatch(batch.id, 'capture');
+                                  }}
+                                  className="w-full px-3 py-2 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <Camera className="w-3.5 h-3.5 text-teal-700" />
+                                  <span>{isRtl ? 'التقاط المزيد بالكاميرا' : 'Capture More'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    appendTargetBatchIdRef.current = batch.id;
+                                    appendBatchInputRef.current?.click();
+                                  }}
+                                  className="w-full px-3 py-2 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <Plus className="w-3.5 h-3.5 text-sky-600" />
+                                  <span>{isRtl ? 'إضافة صور من الجهاز' : 'Add Photos'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    onOpenScanBatch(batch.id, 'export');
+                                  }}
+                                  className="w-full px-3 py-2 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <FileDown className="w-3.5 h-3.5 text-rose-600" />
+                                  <span>{isRtl ? 'تصدير PDF' : 'Export PDF'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    setRenameBatchDraft(batch.name);
+                                    setRenamingBatchId(batch.id);
+                                  }}
+                                  className="w-full px-3 py-2 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <Pencil className="w-3.5 h-3.5 text-slate-600" />
+                                  <span>{isRtl ? 'إعادة تسمية' : 'Rename'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    setConfirmDeleteKey(itemKey);
+                                  }}
+                                  className="w-full px-3 py-2 text-start text-xs font-semibold text-rose-700 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>{isRtl ? 'حذف المجلد' : 'Delete Folder'}</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+
+              // Saved Document Row (Matches Screenshot 2)
+              const doc = item.doc;
+              const itemKey = `doc:${doc.id}`;
+              const isSelected = selectedKeys.includes(itemKey);
+              const isMenuOpen = openMenuKey === itemKey;
+              const isConfirmingDelete = confirmDeleteKey === itemKey;
+
+              return (
+                <div
+                  key={itemKey}
+                  className="py-3 px-1 flex items-center justify-between gap-3 relative"
+                >
+                  <div
+                    onClick={() => {
+                      if (renamingDocId === doc.id) return;
+                      if (multiSelect) {
+                        toggleSelectKey(itemKey);
+                      } else if (doc.format === 'pdf') {
+                        void onPrintSavedDoc(doc);
+                      } else {
+                        onProtectedDocAction(doc, 'download');
+                      }
+                    }}
+                    className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer"
+                  >
+                    {doc.isLocked ? (
+                      <div className="w-14 h-16 rounded-xl flex items-center justify-center shrink-0 border border-amber-200 bg-amber-50 text-amber-700">
                         <Lock className="w-5 h-5" />
                       </div>
                     ) : doc.thumbnailUrl ? (
-                      <img
-                        src={doc.thumbnailUrl}
-                        alt={doc.name}
-                        className="w-12 h-14 object-cover rounded-xl border border-slate-200 shrink-0 bg-white"
-                      />
+                      <div className="relative w-14 h-16 rounded-xl overflow-hidden border border-slate-200 bg-white shrink-0">
+                        <img
+                          src={doc.thumbnailUrl}
+                          alt={doc.name}
+                          className="w-full h-full object-cover"
+                        />
+                        <span
+                          className={`absolute bottom-1 start-1 px-1 rounded text-[9px] font-bold uppercase text-white ${
+                            doc.format === 'pdf'
+                              ? 'bg-rose-600'
+                              : doc.format === 'csv' || doc.format === 'xlsx'
+                                ? 'bg-emerald-600'
+                                : 'bg-sky-600'
+                          }`}
+                        >
+                          {doc.format}
+                        </span>
+                      </div>
                     ) : (
                       <div
-                        className={`w-12 h-14 rounded-xl flex items-center justify-center shrink-0 border border-slate-200 ${
+                        className={`w-14 h-16 rounded-xl flex items-center justify-center shrink-0 border border-slate-200 ${
                           doc.format === 'pdf'
                             ? 'bg-rose-50 text-rose-600'
                             : doc.format === 'csv' || doc.format === 'xlsx'
@@ -742,6 +1011,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
                     <div className="min-w-0 flex-1">
                       {renamingDocId === doc.id ? (
                         <form
+                          onClick={(e) => e.stopPropagation()}
                           onSubmit={async (e) => {
                             e.preventDefault();
                             const trimmed = renameDraft.trim();
@@ -764,176 +1034,213 @@ export const FilesView: React.FC<FilesViewProps> = ({
                               }
                               setRenamingDocId(null);
                             }}
-                            className="w-full min-h-[32px] px-2 rounded-lg border border-teal-600 text-xs font-bold text-slate-900 focus:outline-none"
+                            className="w-full min-h-[32px] px-2 rounded-lg border border-teal-600 text-xs font-bold text-slate-900 focus:outline-none bg-white"
                           />
                         </form>
                       ) : (
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <p className="text-sm font-bold text-slate-900 truncate">{doc.name}</p>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRenameDraft(doc.name);
-                              setRenamingDocId(doc.id);
-                            }}
-                            aria-label={isRtl ? 'إعادة تسمية الملف' : 'Rename file'}
-                            className="text-slate-400 hover:text-teal-700 shrink-0 cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        <p className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                          {doc.name}
+                        </p>
                       )}
-                      <p className="text-xs text-slate-500 mt-0.5 font-mono-num">
-                        {new Date(doc.createdAt).toLocaleDateString(isRtl ? 'ar-EG' : 'en-US')} ·{' '}
-                        {formatBytes(doc.sizeBytes)}
-                        {typeof doc.savingsPercent === 'number' && doc.savingsPercent > 0
-                          ? ` · -${doc.savingsPercent}%`
-                          : ''}
-                        {' · '}
-                        {doc.syncStatus === 'synced' ? (
-                          <span className="text-teal-700 font-semibold">
-                            {isRtl ? 'تمت المزامنة' : 'Synced'}
-                          </span>
-                        ) : doc.syncStatus === 'queued' ? (
-                          <span className="text-amber-700 font-medium">
-                            {isRtl ? 'قيد الانتظار' : 'Queued'}
-                          </span>
-                        ) : (
-                          <span>{isRtl ? 'محلي' : 'Local'}</span>
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 mt-1 font-mono-num">
+                        <span>{formatDateTimeCompact(doc.createdAt, isRtl)}</span>
+                        <span>|</span>
+                        <span>{formatBytes(doc.sizeBytes)}</span>
+                        {doc.pageDataUrls && doc.pageDataUrls.length > 0 && (
+                          <>
+                            <span>|</span>
+                            <span className="inline-flex items-center gap-0.5">
+                              <Layers className="w-3 h-3 text-slate-400" />
+                              <span>{doc.pageDataUrls.length}</span>
+                            </span>
+                          </>
                         )}
-                      </p>
+                      </div>
                     </div>
                   </div>
 
-                  {/* Row Actions */}
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    {folders.length > 0 && (
-                      <select
-                        value={doc.folderId ?? ''}
-                        onChange={(e) => onMoveDocToFolder(doc.id, e.target.value || null)}
-                        aria-label={isRtl ? 'نقل لمجلد' : 'Move to folder'}
-                        className="min-h-[36px] px-2 rounded-lg border border-slate-200 text-xs bg-white text-slate-700"
-                      >
-                        <option value="">{isRtl ? 'بدون مجلد' : 'No folder'}</option>
-                        {folders.map((f) => (
-                          <option key={f.id} value={f.id}>
-                            {f.name}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-
-                    {doc.syncStatus !== 'synced' && googleUser && effectiveOnline && (
-                      <button
-                        type="button"
-                        onClick={() => onUploadSingleDoc(doc.id)}
-                        title={isRtl ? 'رفع إلى Drive' : 'Upload to Drive'}
-                        className="min-h-[38px] min-w-[38px] px-2.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-medium flex items-center gap-1"
-                      >
-                        <CloudUpload className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-
-                    {doc.syncStatus === 'synced' && (
-                      <span className="min-h-[38px] px-2 rounded-xl bg-teal-50 text-teal-700 text-xs flex items-center">
-                        <Check className="w-3.5 h-3.5" />
-                      </span>
-                    )}
-
-                    {doc.format === 'pdf' && doc.pageDataUrls && doc.pageDataUrls.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => onRecompressDoc(doc.id, 'high')}
-                        title={isRtl ? 'ضغط أصغر' : 'Recompress Smaller'}
-                        className="min-h-[38px] min-w-[38px] px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center"
-                      >
-                        <Minimize2 className="w-3.5 h-3.5 text-teal-700" />
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => onToggleLockDoc(doc.id)}
-                      title={
-                        doc.isLocked
-                          ? isRtl
-                            ? 'فك قفل الملف'
-                            : 'Unlock File'
-                          : pinConfigured
-                            ? isRtl
-                              ? 'قفل برمز PIN'
-                              : 'Lock with PIN'
-                            : isRtl
-                              ? 'تعيين PIN لقفل الملف'
-                              : 'Set PIN to Lock'
-                      }
-                      className={`min-h-[38px] min-w-[38px] px-2.5 rounded-xl flex items-center justify-center cursor-pointer ${
-                        doc.isLocked
-                          ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
-                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                      }`}
-                    >
-                      {doc.isLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
-                    </button>
-
-                    {doc.format === 'pdf' && (
-                      <button
-                        type="button"
-                        onClick={() => onPrintSavedDoc(doc)}
-                        title={isRtl ? 'طباعة PDF' : 'Print PDF'}
-                        className="min-h-[38px] min-w-[38px] px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
-                      >
-                        <Printer className="w-3.5 h-3.5 text-teal-700" />
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => onProtectedDocAction(doc, 'share')}
-                      title={isRtl ? 'مشاركة' : 'Share'}
-                      className="min-h-[38px] min-w-[38px] px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
-                    >
-                      <Share2 className="w-3.5 h-3.5" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => onProtectedDocAction(doc, 'download')}
-                      title={isRtl ? 'تحميل' : 'Download'}
-                      className="min-h-[38px] min-w-[38px] px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                    </button>
-
-                    {isConfirming ? (
+                  {/* Trailing Controls */}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {isConfirmingDelete ? (
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
                           onClick={() => {
-                            setConfirmDeleteId(null);
-                            onDeleteDoc(doc.id);
+                            setConfirmDeleteKey(null);
+                            void onDeleteDoc(doc.id);
                           }}
-                          className="min-h-[36px] px-2.5 rounded-lg bg-rose-600 text-white text-xs font-semibold"
+                          className="min-h-[34px] px-2.5 rounded-lg bg-rose-600 text-white text-xs font-bold cursor-pointer"
                         >
                           {isRtl ? 'حذف' : 'Delete'}
                         </button>
                         <button
                           type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="min-h-[36px] px-2 rounded-lg bg-slate-100 text-slate-700 text-xs"
+                          onClick={() => setConfirmDeleteKey(null)}
+                          className="min-h-[34px] px-2 rounded-lg bg-slate-200 text-slate-800 text-xs cursor-pointer"
                         >
                           {isRtl ? 'إلغاء' : 'Cancel'}
                         </button>
                       </div>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(doc.id)}
-                        title={isRtl ? 'حذف' : 'Delete'}
-                        className="min-h-[38px] min-w-[38px] px-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 flex items-center justify-center"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <>
+                        {doc.format === 'pdf' && (
+                          <button
+                            type="button"
+                            onClick={() => onPrintSavedDoc(doc)}
+                            title={isRtl ? 'طباعة PDF' : 'Print PDF'}
+                            className="w-9 h-9 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-700 flex items-center justify-center cursor-pointer"
+                          >
+                            <Printer className="w-4 h-4" />
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => toggleSelectKey(itemKey)}
+                          aria-label={isRtl ? 'تحديد' : 'Select'}
+                          className="w-9 h-9 rounded-xl hover:bg-slate-100 text-slate-400 flex items-center justify-center cursor-pointer"
+                        >
+                          {isSelected ? (
+                            <CheckSquare className="w-4 h-4 text-teal-700" />
+                          ) : (
+                            <Square className="w-4 h-4" />
+                          )}
+                        </button>
+
+                        <div className="relative">
+                          <button
+                            type="button"
+                            onClick={() => setOpenMenuKey(isMenuOpen ? null : itemKey)}
+                            aria-label={isRtl ? 'خيارات الملف' : 'File options'}
+                            className="w-8 h-9 rounded-xl hover:bg-slate-100 text-slate-500 flex items-center justify-center cursor-pointer"
+                          >
+                            <MoreVertical className="w-4 h-4" />
+                          </button>
+                          {isMenuOpen && (
+                            <div className="absolute end-0 top-10 w-52 bg-white rounded-2xl border border-slate-200 shadow-xl py-1.5 z-30">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuKey(null);
+                                  onProtectedDocAction(doc, 'download');
+                                }}
+                                className="w-full px-3 py-2 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                              >
+                                <Download className="w-3.5 h-3.5 text-teal-700" />
+                                <span>{isRtl ? 'تحميل' : 'Download'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuKey(null);
+                                  onProtectedDocAction(doc, 'share');
+                                }}
+                                className="w-full px-3 py-2 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                              >
+                                <Share2 className="w-3.5 h-3.5 text-sky-600" />
+                                <span>{isRtl ? 'مشاركة' : 'Share'}</span>
+                              </button>
+                              {doc.syncStatus !== 'synced' && googleUser && effectiveOnline && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    void onUploadSingleDoc(doc.id);
+                                  }}
+                                  className="w-full px-3 py-2 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <CloudUpload className="w-3.5 h-3.5 text-teal-700" />
+                                  <span>{isRtl ? 'رفع إلى Google Drive' : 'Upload to Drive'}</span>
+                                </button>
+                              )}
+                              {doc.format === 'pdf' && doc.pageDataUrls && doc.pageDataUrls.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    void onRecompressDoc(doc.id, 'high');
+                                  }}
+                                  className="w-full px-3 py-2 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <Minimize2 className="w-3.5 h-3.5 text-teal-700" />
+                                  <span>{isRtl ? 'ضغط بحجم أصغر' : 'Recompress Smaller'}</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuKey(null);
+                                  onToggleLockDoc(doc.id);
+                                }}
+                                className="w-full px-3 py-2 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                              >
+                                {doc.isLocked ? (
+                                  <Unlock className="w-3.5 h-3.5 text-amber-600" />
+                                ) : (
+                                  <Lock className="w-3.5 h-3.5 text-amber-600" />
+                                )}
+                                <span>
+                                  {doc.isLocked
+                                    ? isRtl
+                                      ? 'فك القفل'
+                                      : 'Unlock'
+                                    : pinConfigured
+                                      ? isRtl
+                                        ? 'قفل برمز PIN'
+                                        : 'Lock with PIN'
+                                      : isRtl
+                                        ? 'تعيين PIN'
+                                        : 'Set PIN'}
+                                </span>
+                              </button>
+                              {folders.length > 0 && (
+                                <div className="px-3 py-1.5 border-t border-slate-100">
+                                  <select
+                                    value={doc.folderId ?? ''}
+                                    onChange={(e) => {
+                                      onMoveDocToFolder(doc.id, e.target.value || null);
+                                      setOpenMenuKey(null);
+                                    }}
+                                    className="w-full min-h-[32px] px-2 rounded-lg border border-slate-200 text-xs bg-white text-slate-700"
+                                  >
+                                    <option value="">
+                                      {isRtl ? 'نقل لمجلد: بدون مجلد' : 'Folder: None'}
+                                    </option>
+                                    {folders.map((f) => (
+                                      <option key={f.id} value={f.id}>
+                                        {f.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuKey(null);
+                                  setRenameDraft(doc.name);
+                                  setRenamingDocId(doc.id);
+                                }}
+                                className="w-full px-3 py-2 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5 text-slate-600" />
+                                <span>{isRtl ? 'إعادة تسمية' : 'Rename'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuKey(null);
+                                  setConfirmDeleteKey(itemKey);
+                                }}
+                                className="w-full px-3 py-2 text-start text-xs font-semibold text-rose-700 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>{isRtl ? 'حذف' : 'Delete'}</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </>
                     )}
                   </div>
                 </div>

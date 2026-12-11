@@ -64,7 +64,7 @@ async function startServer() {
     try {
       const pkgPath = path.resolve(__dirname, 'package.json');
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
-      const rawVersion = String(pkg.version || '1.7.0').replace(/^v/, '');
+      const rawVersion = String(pkg.version || '1.7.1').replace(/^v/, '');
       res.json({
         version: `v${rawVersion}`,
         rawVersion,
@@ -73,13 +73,57 @@ async function startServer() {
       });
     } catch {
       res.json({
-        version: 'v1.7.0',
-        rawVersion: '1.7.0',
+        version: 'v1.7.1',
+        rawVersion: '1.7.1',
         appName: 'الإدريسي سكان',
         serverTime: new Date().toISOString(),
       });
     }
   });
+
+  async function callWithRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        return await fn();
+      } catch (err: unknown) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isTransient =
+          /429|500|502|503|504|RESOURCE_EXHAUSTED|UNAVAILABLE|ECONNRESET|ETIMEDOUT|fetch failed/i.test(
+            msg
+          );
+        if (!isTransient || attempt === maxRetries) {
+          throw err;
+        }
+        await new Promise((r) => setTimeout(r, 700 * Math.pow(2, attempt)));
+      }
+    }
+    throw lastError;
+  }
+
+  function stripCodeFences(raw: string): string {
+    return raw
+      .replace(/^```(?:csv|tsv|markdown|md|json|txt)?\r?\n?/i, '')
+      .replace(/\r?\n?```\s*$/i, '')
+      .trim();
+  }
+
+  function toCsvString(rows: string[][]): string {
+    return rows
+      .map((row) =>
+        row
+          .map((cell) => {
+            const val = String(cell ?? '').trim();
+            if (/[",\n\r]/.test(val)) {
+              return `"${val.replace(/"/g, '""')}"`;
+            }
+            return val;
+          })
+          .join(',')
+      )
+      .join('\n');
+  }
 
   app.post('/api/ocr', async (req: Request, res: Response) => {
     try {
@@ -107,53 +151,152 @@ async function startServer() {
       const cleanedBase64 = imageBase64.includes(',')
         ? imageBase64.split(',')[1]
         : imageBase64;
+      const safeMime = typeof mimeType === 'string' && mimeType ? mimeType : 'image/jpeg';
 
       const langInstruction =
         languageHint === 'ar'
-          ? 'The document is primarily in Arabic (may contain English numbers/terms).'
+          ? 'The document is primarily in Arabic (may contain English numbers, brands, or technical codes).'
           : languageHint === 'en'
             ? 'The document is primarily in English.'
             : 'The document may contain Arabic, English, or both languages mixed.';
 
-      const prompt =
-        outputFormat === 'csv'
-          ? [
-              'Extract all tables, invoices, financial sheets, lists, or structured data rows from this scanned image into clean, structured RFC-4180 CSV format.',
-              langInstruction,
-              'Ensure each row has consistent columns. If table headers exist, make the first row the header row (e.g., Item, Qty, Price, Total or البيان, الكمية, السعر, الإجمالي).',
-              'Use comma delimiters, wrap text fields containing commas or quotes in double quotes, preserve numbers, currency symbols, and Arabic/English text with 100% precision.',
-              'If the document is a receipt or invoice, extract item names, quantities, unit prices, and totals accurately into columns.',
-              'Return ONLY raw CSV rows without markdown code fences or commentary.',
-            ].join(' ')
-          : [
-              'Extract all readable text accurately from this scanned document, book page, form, or ID card image.',
-              langInstruction,
-              'Preserve natural reading order, headings, paragraphs, bullet lists, signature lines, and key-value pairs.',
-              'For Arabic text, ensure accurate spelling, diacritics where present, numerals, and right-to-left line structure without reversing words.',
-              'Return ONLY the extracted text cleanly formatted without markdown code fences or extra commentary.',
-            ].join(' ');
+      if (outputFormat === 'csv') {
+        const tablePrompt = [
+          'Extract every table, invoice, receipt, bank statement, price list, or key-value schedule from this scanned image into structured rows and columns for Excel.',
+          langInstruction,
+          'Rules:',
+          '1. Identify column headers accurately (e.g., البيان, الكمية, السعر, الإجمالي or Item, Qty, Unit Price, Total). If the document is key-value fields without explicit table headers, use headers like ["الحقل", "القيمة"] (or ["Field", "Value"] for English).',
+          '2. Every row inside `rows` MUST have the exact same number of columns as `headers`. Keep empty cells as "" rather than shifting columns left/right.',
+          '3. Keep Arabic words, Western/Arabic numbers, dates, phone numbers, and totals 100% faithful to the image without inventing missing values.',
+          '4. Preserve logical visual column order for Excel (left-to-right columns as they appear in the table, or right-to-left Arabic logical order consistently).',
+          '5. Include a short descriptive `sheetTitle` (max 28 characters).',
+        ].join('\n');
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: typeof mimeType === 'string' ? mimeType : 'image/jpeg',
-                data: cleanedBase64,
-              },
+        const response = await callWithRetry(() =>
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: {
+              parts: [
+                { inlineData: { mimeType: safeMime, data: cleanedBase64 } },
+                { text: tablePrompt },
+              ],
             },
-            { text: prompt },
-          ],
-        },
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          systemInstruction:
-            'You are a high-precision bilingual Arabic and English OCR engine. Output only the exact extracted text faithfully.',
-        },
-      });
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  sheetTitle: {
+                    type: Type.STRING,
+                    description: 'Short descriptive worksheet title under 28 characters.',
+                  },
+                  headers: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: 'Column header names.',
+                  },
+                  rows: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    description: 'Data rows matching the header column count.',
+                  },
+                },
+                required: ['sheetTitle', 'headers', 'rows'],
+              },
+              systemInstruction:
+                'You are a high-precision bilingual Arabic and English document-to-Excel table extraction engine. Extract every cell accurately with strict column alignment.',
+            },
+          })
+        );
 
-      const extractedText = (response.text ?? '').trim();
+        const rawText = stripCodeFences(response.text ?? '');
+        let allRows: string[][] = [];
+        let sheetTitle = 'Al-Idrisi Data';
+
+        try {
+          const parsed = JSON.parse(rawText) as {
+            sheetTitle?: string;
+            headers?: string[];
+            rows?: string[][];
+          };
+          if (parsed.sheetTitle && typeof parsed.sheetTitle === 'string') {
+            sheetTitle = parsed.sheetTitle.trim().slice(0, 31) || 'Al-Idrisi Data';
+          }
+          const headers = Array.isArray(parsed.headers)
+            ? parsed.headers.map((h) => String(h ?? '').trim())
+            : [];
+          const bodyRows = Array.isArray(parsed.rows)
+            ? parsed.rows
+                .filter((r) => Array.isArray(r))
+                .map((r) => r.map((c) => String(c ?? '').trim()))
+                .filter((r) => r.some((c) => c.length > 0))
+            : [];
+
+          const colCount = Math.max(
+            headers.length,
+            ...bodyRows.map((r) => r.length),
+            0
+          );
+          if (colCount > 0) {
+            const padRow = (r: string[]) =>
+              Array.from({ length: colCount }, (_, i) => r[i] ?? '');
+            if (headers.some((h) => h.length > 0)) {
+              allRows.push(padRow(headers));
+            }
+            for (const r of bodyRows) {
+              allRows.push(padRow(r));
+            }
+          }
+        } catch {
+          // Fallback: treat rawText as CSV/lines if JSON parse failed
+          const fallbackLines = rawText
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean);
+          allRows = fallbackLines.map((l) => l.split(',').map((c) => c.trim()));
+        }
+
+        const csvText = allRows.length > 0 ? toCsvString(allRows) : rawText;
+        res.json({ text: csvText, rows: allRows, sheetTitle });
+        return;
+      }
+
+      const wordPrompt = [
+        'Extract ALL readable text accurately from this scanned document, contract, book page, form, invoice, or ID card image for export to Microsoft Word.',
+        langInstruction,
+        'Formatting & Fidelity Rules:',
+        '1. Preserve exact natural reading order (for Arabic, strict right-to-left word order; handle multi-column layouts column-by-column in logical order).',
+        '2. Use clean Markdown syntax ONLY for clear structural elements so Word formatting can be rebuilt faithfully:',
+        '   - Main document title: "# Title"',
+        '   - Section headings / articles (e.g. البند الأول): "## Heading"',
+        '   - Bullet lists: "- item" and numbered lists: "1. item"',
+        '   - Any embedded tables in the page: clean GitHub Markdown pipe tables (| col 1 | col 2 | with | --- | --- | divider row).',
+        '3. Keep key-value fields clean (e.g., "الاسم: ..."), preserve numbers, dates, currency symbols, email addresses, and bilingual English/Arabic terms with 100% precision.',
+        '4. Do NOT wrap the response in ```markdown code fences, and do NOT add explanations or commentary.',
+      ].join('\n');
+
+      const response = await callWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: {
+            parts: [
+              { inlineData: { mimeType: safeMime, data: cleanedBase64 } },
+              { text: wordPrompt },
+            ],
+          },
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+            systemInstruction:
+              'You are a high-precision bilingual Arabic and English OCR document reconstruction engine. Output only the exact extracted text faithfully with clean structural headings, lists, and Markdown pipe tables where tables exist.',
+          },
+        })
+      );
+
+      const extractedText = stripCodeFences(response.text ?? '');
       res.json({ text: extractedText });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'OCR processing failed.';
@@ -397,6 +540,14 @@ export class ErrorOverlay {
       res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.send(viteClientShim);
+    });
+
+    app.use((req: Request, res: Response, next) => {
+      if (!req.path.startsWith('/api/')) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+      }
+      next();
     });
 
     const { createServer: createViteServer } = await import('vite');

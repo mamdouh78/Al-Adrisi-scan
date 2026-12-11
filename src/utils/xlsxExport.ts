@@ -243,30 +243,65 @@ export function rowsToCsvText(rows: string[][]): string {
     .join('\n');
 }
 
-function isPlainExcelNumber(val: string): boolean {
-  if (!val) return false;
-  // Preserve phone numbers, IDs with leading zeros, dates, etc. as text
-  if (/^0\d+/.test(val)) return false;
-  return /^-?\d+(?:\.\d+)?$/.test(val) && Number.isFinite(Number(val)) && val.length <= 15;
+function normalizeArabicDigits(val: string): string {
+  return val
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/٫/g, '.');
 }
 
-export function buildXlsxBlob(
-  rows: string[][],
-  options?: { sheetName?: string; isRtl?: boolean }
-): { blob: Blob; sizeBytes: number } {
-  const safeRows = rows.length > 0 ? rows : [['']];
-  const rawSheetName = (options?.sheetName || 'Al-Idrisi Data')
-    .replace(/[\\/?*\[\]:]/g, ' ')
-    .trim()
-    .slice(0, 31) || 'Sheet1';
-  const isRtl = options?.isRtl ?? false;
+function parseExcelNumericValue(val: string): string | null {
+  const trimmed = val.trim();
+  if (!trimmed) return null;
+  const normalized = normalizeArabicDigits(trimmed);
+  if (/^0\d+/.test(normalized)) return null;
+  if (/^-?\d+(?:\.\d+)?$/.test(normalized) && Number.isFinite(Number(normalized)) && normalized.length <= 15) {
+    return normalized;
+  }
+  return null;
+}
 
+function measureDisplayWidth(text: string): number {
+  let width = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    width += code >= 0x0600 && code <= 0x06ff ? 1.25 : 1;
+  }
+  return width;
+}
+
+function sanitizeSheetName(raw: string, fallback: string, used: Set<string>): string {
+  const base =
+    (raw || fallback)
+      .replace(/[\\/?*:]/g, ' ')
+      .split('[')
+      .join(' ')
+      .split(']')
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 31) || fallback;
+
+  let candidate = base;
+  let counter = 2;
+  while (used.has(candidate.toLowerCase())) {
+    const suffix = ` (${counter})`;
+    candidate = `${base.slice(0, 31 - suffix.length)}${suffix}`;
+    counter++;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
+
+function buildWorksheetXml(rows: string[][], isRtl: boolean): string {
+  const safeRows = rows.length > 0 ? rows : [['']];
   const maxCols = Math.max(1, ...safeRows.map((r) => r.length));
+
   const colWidths = Array.from({ length: maxCols }, (_, colIdx) => {
-    let maxLen = 10;
+    let maxLen = 12;
     for (const r of safeRows) {
       const cell = String(r[colIdx] ?? '');
-      maxLen = Math.max(maxLen, Math.min(48, cell.length + 4));
+      maxLen = Math.max(maxLen, Math.min(52, measureDisplayWidth(cell) + 5));
     }
     return maxLen;
   });
@@ -285,26 +320,66 @@ export function buildXlsxBlob(
       const cellsXml = Array.from({ length: maxCols }, (_, cIdx) => {
         const rawVal = String(row[cIdx] ?? '');
         const ref = `${colIndexToLetter(cIdx)}${rowNum}`;
-        const styleAttr = isHeader ? ' s="1"' : '';
-        if (!isHeader && isPlainExcelNumber(rawVal)) {
-          return `<c r="${ref}"${styleAttr}><v>${rawVal}</v></c>`;
+        const styleAttr = isHeader ? ' s="1"' : ' s="2"';
+        const numericVal = !isHeader ? parseExcelNumericValue(rawVal) : null;
+        if (numericVal !== null) {
+          return `<c r="${ref}"${styleAttr}><v>${numericVal}</v></c>`;
         }
         return `<c r="${ref}"${styleAttr} t="inlineStr"><is><t xml:space="preserve">${escapeXml(
           rawVal
         )}</t></is></c>`;
       }).join('');
-      return `<row r="${rowNum}"${isHeader ? ' ht="22" customHeight="1"' : ''}>${cellsXml}</row>`;
+      return `<row r="${rowNum}"${isHeader ? ' ht="24" customHeight="1"' : ''}>${cellsXml}</row>`;
     })
     .join('');
 
   const lastRef = `${colIndexToLetter(maxCols - 1)}${safeRows.length}`;
+  const autoFilterXml = safeRows.length > 1 ? `<autoFilter ref="A1:${lastRef}"/>` : '';
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <dimension ref="A1:${lastRef}"/>
+  <sheetViews>
+    <sheetView workbookViewId="0"${isRtl ? ' rightToLeft="1"' : ''}/>
+  </sheetViews>
+  <sheetFormatPr defaultRowHeight="20"/>
+  <cols>${colsXml}</cols>
+  <sheetData>${sheetDataRows}</sheetData>
+  ${autoFilterXml}
+</worksheet>`;
+}
+
+export function buildMultiSheetXlsxBlob(
+  sheets: { name: string; rows: string[][]; isRtl?: boolean }[],
+  options?: { isRtl?: boolean }
+): { blob: Blob; sizeBytes: number } {
+  const safeSheets = sheets.length > 0 ? sheets : [{ name: 'Sheet1', rows: [['']] }];
+  const defaultRtl = options?.isRtl ?? false;
+  const usedNames = new Set<string>();
+
+  const normalizedSheets = safeSheets.map((s, idx) => ({
+    name: sanitizeSheetName(s.name, `Sheet${idx + 1}`, usedNames),
+    rows: s.rows,
+    isRtl: s.isRtl ?? defaultRtl,
+    partName: `/xl/worksheets/sheet${idx + 1}.xml`,
+    target: `worksheets/sheet${idx + 1}.xml`,
+    rId: `rId${idx + 1}`,
+    sheetId: idx + 1,
+  }));
+
+  const sheetOverridesXml = normalizedSheets
+    .map(
+      (s) =>
+        `  <Override PartName="${s.partName}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+    )
+    .join('\n');
 
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+${sheetOverridesXml}
   <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
 </Types>`;
 
@@ -313,23 +388,38 @@ export function buildXlsxBlob(
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
 </Relationships>`;
 
+  const sheetsListXml = normalizedSheets
+    .map(
+      (s) =>
+        `    <sheet name="${escapeXml(s.name)}" sheetId="${s.sheetId}" r:id="${s.rId}"/>`
+    )
+    .join('\n');
+
   const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <sheets>
-    <sheet name="${escapeXml(rawSheetName)}" sheetId="1" r:id="rId1"/>
+${sheetsListXml}
   </sheets>
 </workbook>`;
 
+  const sheetRelsXml = normalizedSheets
+    .map(
+      (s) =>
+        `  <Relationship Id="${s.rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="${s.target}"/>`
+    )
+    .join('\n');
+  const stylesRelId = `rId${normalizedSheets.length + 1}`;
+
   const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+${sheetRelsXml}
+  <Relationship Id="${stylesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
 </Relationships>`;
 
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <fonts count="2">
-    <font><sz val="11"/><name val="Arial"/></font>
+    <font><sz val="11"/><color rgb="FF0F172A"/><name val="Arial"/></font>
     <font><b/><sz val="11"/><color rgb="FF0F172A"/><name val="Arial"/></font>
   </fonts>
   <fills count="3">
@@ -337,42 +427,51 @@ export function buildXlsxBlob(
     <fill><patternFill patternType="gray125"/></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFE6F4F1"/><bgColor indexed="64"/></patternFill></fill>
   </fills>
-  <borders count="2">
+  <borders count="3">
     <border><left/><right/><top/><bottom/><diagonal/></border>
-    <border><left/><right/><top/><bottom style="thin"><color rgb="FF0F766E"/></bottom><diagonal/></border>
+    <border><left style="thin"><color rgb="FF94A3B8"/></left><right style="thin"><color rgb="FF94A3B8"/></right><top style="thin"><color rgb="FF0F766E"/></top><bottom style="medium"><color rgb="FF0F766E"/></bottom><diagonal/></border>
+    <border><left style="thin"><color rgb="FFE2E8F0"/></left><right style="thin"><color rgb="FFE2E8F0"/></right><top style="thin"><color rgb="FFE2E8F0"/></top><bottom style="thin"><color rgb="FFE2E8F0"/></bottom><diagonal/></border>
   </borders>
   <cellStyleXfs count="1">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
   </cellStyleXfs>
-  <cellXfs count="2">
+  <cellXfs count="3">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="2" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
   </cellXfs>
 </styleSheet>`;
 
-  const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <dimension ref="A1:${lastRef}"/>
-  <sheetViews>
-    <sheetView workbookViewId="0"${isRtl ? ' rightToLeft="1"' : ''}/>
-  </sheetViews>
-  <sheetFormatPr defaultRowHeight="18"/>
-  <cols>${colsXml}</cols>
-  <sheetData>${sheetDataRows}</sheetData>
-</worksheet>`;
-
   const enc = new TextEncoder();
-  const zipBytes = createZipUint8Array([
+  const entries: ZipEntryInput[] = [
     { name: '[Content_Types].xml', data: enc.encode(contentTypesXml) },
     { name: '_rels/.rels', data: enc.encode(relsXml) },
     { name: 'xl/workbook.xml', data: enc.encode(workbookXml) },
     { name: 'xl/_rels/workbook.xml.rels', data: enc.encode(workbookRelsXml) },
     { name: 'xl/styles.xml', data: enc.encode(stylesXml) },
-    { name: 'xl/worksheets/sheet1.xml', data: enc.encode(sheetXml) },
-  ]);
+    ...normalizedSheets.map((s) => ({
+      name: `xl/${s.target}`,
+      data: enc.encode(buildWorksheetXml(s.rows, s.isRtl)),
+    })),
+  ];
 
+  const zipBytes = createZipUint8Array(entries);
   const blob = new Blob([zipBytes.buffer as ArrayBuffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
   return { blob, sizeBytes: blob.size };
+}
+
+export function buildXlsxBlob(
+  rows: string[][],
+  options?: { sheetName?: string; isRtl?: boolean }
+): { blob: Blob; sizeBytes: number } {
+  const safeRows = rows.length > 0 ? rows : [['']];
+  const rawSheetName = (options?.sheetName || 'Al-Idrisi Data')
+    .replace(/[\\/?*\[\]:]/g, ' ')
+    .trim()
+    .slice(0, 31) || 'Sheet1';
+  const isRtl = options?.isRtl ?? false;
+
+  return buildMultiSheetXlsxBlob([{ name: rawSheetName, rows: safeRows, isRtl }], { isRtl });
 }

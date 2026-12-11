@@ -1,40 +1,30 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   Camera,
   Check,
-  CheckCheck,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   CreditCard,
-  Crop,
-  Eye,
   FileDown,
   FileSpreadsheet,
   FileText,
   FolderCheck,
-  FolderOpen,
   ImagePlus,
-  Maximize2,
+  MoreVertical,
+  PenTool,
   Pencil,
   Plus,
   Printer,
-  RotateCcw,
   RotateCw,
+  Share2,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
-  Undo2,
-  Wand2,
+  X,
 } from 'lucide-react';
-import { EnhancementSettings, FilterPreset, Language, QuadCorners, ScannedPage } from '../types';
-import {
-  DEFAULT_ENHANCEMENTS,
-  FULL_CORNERS,
-  loadImage,
-  processPagePipeline,
-} from '../utils/imageProcessing';
-import { detectDocumentCornersWithAI } from '../utils/aiEdgeDetect';
-import { PerspectiveCropper } from './PerspectiveCropper';
+import { EnhancementSettings, FilterPreset, Language, ScannedPage } from '../types';
 
 interface BatchReviewViewProps {
   lang: Language;
@@ -60,11 +50,14 @@ interface BatchReviewViewProps {
   onApplyEnhancementsToAll?: (enhancements: EnhancementSettings) => void;
   onRenameActiveBatch?: (newName: string) => Promise<void>;
   onSaveBatchToArchive?: () => void;
+  onBackToFiles?: () => void;
+  onAppendPhotos?: (files: FileList) => Promise<void>;
+  onShareFolderPdf?: (selectedIds?: string[]) => Promise<void>;
   onStartRetakePage?: (pageId: string) => void;
   onReplacePageFromFile?: (pageId: string, file: File) => Promise<void>;
-  onPrintBatch?: () => void;
+  onPrintBatch?: (selectedPageIds?: string[]) => void;
   onApproveAllAndContinue: (
-    target: 'edit' | 'export' | 'card-a4' | 'word' | 'excel'
+    target: 'edit' | 'export' | 'card-a4' | 'word' | 'excel' | 'signature'
   ) => void;
   onBackToCapture: () => void;
 }
@@ -74,21 +67,15 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
   pages,
   activePageId,
   activeBatchName,
-  preferCardNext = false,
-  canUndo = false,
   onSelectPage,
-  onUpdatePage,
   onRotatePage,
-  onUndoPage,
-  onResetPageToAuto,
-  onRecordSnapshot,
   onDeletePage,
-  onMovePage,
   onReorderPage,
-  onApplyFilterToAll,
-  onApplyEnhancementsToAll,
   onRenameActiveBatch,
   onSaveBatchToArchive,
+  onBackToFiles,
+  onAppendPhotos,
+  onShareFolderPdf,
   onStartRetakePage,
   onReplacePageFromFile,
   onPrintBatch,
@@ -96,269 +83,35 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
   onBackToCapture,
 }) => {
   const isRtl = lang === 'ar';
+  const [editingBatchName, setEditingBatchName] = useState(false);
+  const [batchNameDraft, setBatchNameDraft] = useState('');
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [viewerPageId, setViewerPageId] = useState<string | null>(null);
+  const [showAddMenu, setShowAddMenu] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const appendGalleryInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceTargetIdRef = useRef<string | null>(null);
+
   const activeIndex = Math.max(
     0,
     pages.findIndex((p) => p.id === activePageId)
   );
   const activePage = pages[activeIndex] ?? pages[0] ?? null;
 
-  const [draftCorners, setDraftCorners] = useState<QuadCorners | null>(
-    activePage?.corners ?? null
-  );
-  const [livePreviewUrl, setLivePreviewUrl] = useState<string>(
-    activePage?.processedDataUrl ?? ''
-  );
-  const [liveDimensions, setLiveDimensions] = useState<{ w: number; h: number }>({
-    w: activePage?.processedWidth ?? 0,
-    h: activePage?.processedHeight ?? 0,
-  });
-  const [renderingLive, setRenderingLive] = useState(false);
-  const [mobileMode, setMobileMode] = useState<'crop' | 'preview'>('crop');
-  const [detectingAi, setDetectingAi] = useState(false);
-  const [detectingAllAi, setDetectingAllAi] = useState(false);
-  const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
-  const [editingTitle, setEditingTitle] = useState(false);
-  const [titleDraft, setTitleDraft] = useState('');
-  const [editingBatchName, setEditingBatchName] = useState(false);
-  const [batchNameDraft, setBatchNameDraft] = useState('');
-  const [showSliders, setShowSliders] = useState(false);
-  const [compareOriginal, setCompareOriginal] = useState(false);
-  const [resettingAuto, setResettingAuto] = useState(false);
+  const viewerIndex = viewerPageId
+    ? pages.findIndex((p) => p.id === viewerPageId)
+    : -1;
+  const viewerPage = viewerIndex >= 0 ? pages[viewerIndex] : null;
 
-  const previewSeqRef = useRef(0);
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const replaceInputRef = useRef<HTMLInputElement | null>(null);
-
-  // Sync draftCorners when switching active page
-  useEffect(() => {
-    setCompareOriginal(false);
-    if (activePage) {
-      setDraftCorners(activePage.corners);
-      setLivePreviewUrl(activePage.processedDataUrl);
-      setLiveDimensions({
-        w: activePage.processedWidth,
-        h: activePage.processedHeight,
-      });
-    } else {
-      setDraftCorners(null);
-      setLivePreviewUrl('');
-    }
-  }, [activePage?.id]);
-
-  // Keep draftCorners synchronized if external actions (Undo / Reset to Auto) update corners
-  useEffect(() => {
-    if (!activePage) return;
-    setDraftCorners((curr) => {
-      if (!curr) return activePage.corners;
-      const same = curr.every(
-        (pt, idx) =>
-          Math.abs(pt.x - activePage.corners[idx].x) < 1e-4 &&
-          Math.abs(pt.y - activePage.corners[idx].y) < 1e-4
-      );
-      return same ? curr : activePage.corners;
-    });
-  }, [activePage?.corners]);
-
-  // Live cropped & cleaned preview whenever corners, rotation, or enhancements change
-  useEffect(() => {
-    if (!activePage || !draftCorners) return;
-    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
-
-    const seq = ++previewSeqRef.current;
-    setRenderingLive(true);
-
-    debounceTimerRef.current = setTimeout(() => {
-      processPagePipeline(
-        {
-          ...activePage,
-          corners: draftCorners,
-        },
-        760
-      )
-        .then((res) => {
-          if (previewSeqRef.current !== seq) return;
-          setLivePreviewUrl(res.dataUrl);
-          setLiveDimensions({ w: res.width, h: res.height });
-        })
-        .finally(() => {
-          if (previewSeqRef.current === seq) {
-            setRenderingLive(false);
-          }
-        });
-    }, 45);
-
-    return () => {
-      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
-    };
-  }, [
-    activePage?.id,
-    activePage?.rotation,
-    activePage?.enhancements,
-    draftCorners,
-  ]);
-
-  // Listen to global desktop shortcut events (Space/C compare & Enter approve)
-  useEffect(() => {
-    const onToggleCompare = () => setCompareOriginal((v) => !v);
-    window.addEventListener('idrisi-toggle-compare', onToggleCompare);
-    return () => window.removeEventListener('idrisi-toggle-compare', onToggleCompare);
-  }, []);
-
-  const approveCurrentRef = useRef<() => void>(() => {});
-  useEffect(() => {
-    const onApproveShortcut = () => approveCurrentRef.current();
-    window.addEventListener('idrisi-approve-active', onApproveShortcut);
-    return () => window.removeEventListener('idrisi-approve-active', onApproveShortcut);
-  }, []);
-
-  if (!activePage || !draftCorners) {
-    return (
-      <div className="bg-white border border-slate-200 rounded-3xl p-8 text-center max-w-lg mx-auto my-8 space-y-4 shadow-xs">
-        <p className="text-base font-bold text-slate-900">
-          {isRtl ? 'لا توجد صور في الدفعة للمراجعة' : 'No images in batch to review'}
-        </p>
-        <button
-          type="button"
-          onClick={onBackToCapture}
-          className="min-h-[44px] px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-sm font-semibold cursor-pointer"
-        >
-          {isRtl ? 'العودة إلى الكاميرا' : 'Back to Camera'}
-        </button>
-      </div>
+  const toggleSelectId = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
-  }
-
-  const handleRunAiDetectCurrent = async () => {
-    if (detectingAi) return;
-    setDetectingAi(true);
-    try {
-      const img = await loadImage(activePage.originalDataUrl);
-      const { corners, source } = await detectDocumentCornersWithAI(
-        img,
-        activePage.originalDataUrl
-      );
-      setDraftCorners(corners);
-      onUpdatePage(activePage.id, (prev) => ({
-        ...prev,
-        corners,
-        edgeSource: source,
-      }));
-    } finally {
-      setDetectingAi(false);
-    }
-  };
-
-  const handleRunAiDetectAll = async () => {
-    if (detectingAllAi) return;
-    setDetectingAllAi(true);
-    try {
-      for (const page of pages) {
-        const img = await loadImage(page.originalDataUrl);
-        const { corners, source } = await detectDocumentCornersWithAI(
-          img,
-          page.originalDataUrl
-        );
-        if (page.id === activePage.id) {
-          setDraftCorners(corners);
-        }
-        onUpdatePage(page.id, (prev) => ({
-          ...prev,
-          corners,
-          edgeSource: source,
-        }));
-      }
-    } finally {
-      setDetectingAllAi(false);
-    }
-  };
-
-  const handleApproveCurrentPage = () => {
-    onUpdatePage(
-      activePage.id,
-      (prev) => ({
-        ...prev,
-        corners: draftCorners,
-        cropApproved: true,
-      }),
-      { skipHistory: true }
-    );
-
-    const nextUnapproved = pages.find(
-      (p, idx) => idx !== activeIndex && !p.cropApproved
-    );
-    if (nextUnapproved) {
-      onSelectPage(nextUnapproved.id);
-    } else if (activeIndex < pages.length - 1) {
-      onSelectPage(pages[activeIndex + 1].id);
-    } else {
-      onApproveAllAndContinue(preferCardNext ? 'card-a4' : 'edit');
-    }
-  };
-  approveCurrentRef.current = handleApproveCurrentPage;
-
-  const handleApproveAll = (
-    target: 'edit' | 'export' | 'card-a4' | 'word' | 'excel'
-  ) => {
-    onUpdatePage(
-      activePage.id,
-      (prev) => ({
-        ...prev,
-        corners: draftCorners,
-        cropApproved: true,
-      }),
-      { skipHistory: true }
-    );
-    for (const p of pages) {
-      if (p.id !== activePage.id && !p.cropApproved) {
-        onUpdatePage(p.id, (prev) => ({ ...prev, cropApproved: true }), { skipHistory: true });
-      }
-    }
-    onApproveAllAndContinue(target);
-  };
-
-  const handleFilterChange = (filter: FilterPreset) => {
-    onUpdatePage(activePage.id, (prev) => ({
-      ...prev,
-      enhancements: { ...prev.enhancements, filter },
-    }));
-  };
-
-  const updateEnhancement = <K extends keyof EnhancementSettings>(
-    key: K,
-    val: EnhancementSettings[K]
-  ) => {
-    onUpdatePage(
-      activePage.id,
-      (prev) => ({
-        ...prev,
-        enhancements: { ...prev.enhancements, [key]: val },
-      }),
-      { groupKey: `slider-${String(key)}` }
-    );
-  };
-
-  const handleResetAuto = async () => {
-    if (resettingAuto) return;
-    if (onResetPageToAuto) {
-      setResettingAuto(true);
-      try {
-        await onResetPageToAuto(activePage.id);
-      } finally {
-        setResettingAuto(false);
-      }
-      return;
-    }
-    const targetCorners = activePage.autoDefaults?.corners ?? activePage.corners;
-    const targetEnhancements = activePage.autoDefaults?.enhancements ?? DEFAULT_ENHANCEMENTS;
-    setDraftCorners(targetCorners);
-    onUpdatePage(activePage.id, (prev) => ({
-      ...prev,
-      corners: targetCorners,
-      enhancements: targetEnhancements,
-      rotation: 0,
-      strokes: [],
-      edgeSource: prev.autoDefaults?.edgeSource ?? prev.edgeSource,
-    }));
   };
 
   const commitBatchRename = async () => {
@@ -369,10 +122,71 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
     setEditingBatchName(false);
   };
 
-  const approvedCount = pages.filter((p) => p.cropApproved).length;
+  const handleOpenEditPage = (pageId?: string) => {
+    const targetId = pageId || selectedIds[0] || activePage?.id;
+    if (targetId) {
+      onSelectPage(targetId);
+    }
+    setViewerPageId(null);
+    onApproveAllAndContinue('edit');
+  };
+
+  const handleOpenSignaturePage = () => {
+    const targetId = selectedIds[0] || activePage?.id;
+    if (targetId) {
+      onSelectPage(targetId);
+    }
+    onApproveAllAndContinue('signature');
+  };
+
+  if (pages.length === 0) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-3xl p-8 text-center max-w-lg mx-auto my-8 space-y-4 shadow-xs">
+        <p className="text-base font-bold text-slate-900">
+          {isRtl ? 'المجلد فارغ حالياً' : 'This folder is currently empty'}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={onBackToCapture}
+            className="min-h-[44px] px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-sm font-semibold flex items-center gap-2 cursor-pointer"
+          >
+            <Camera className="w-4 h-4" />
+            <span>{isRtl ? 'التقاط صور بالكاميرا' : 'Capture Photos'}</span>
+          </button>
+          {onBackToFiles && (
+            <button
+              type="button"
+              onClick={onBackToFiles}
+              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-semibold cursor-pointer"
+            >
+              {isRtl ? 'العودة للملفات' : 'Back to Files'}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const displayFolderTitle =
+    activeBatchName ||
+    (isRtl ? `مجلد المستندات (${pages.length})` : `Scan Folder (${pages.length})`);
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col min-h-[calc(100vh-11rem)] bg-[#F4F6F9] rounded-3xl border border-slate-200/80 overflow-hidden shadow-xs relative">
+      <input
+        ref={appendGalleryInputRef}
+        type="file"
+        accept="image/*,application/pdf,.pdf"
+        multiple
+        className="hidden"
+        onChange={async (e) => {
+          if (e.target.files?.length && onAppendPhotos) {
+            await onAppendPhotos(e.target.files);
+          }
+          e.target.value = '';
+        }}
+      />
       <input
         ref={replaceInputRef}
         type="file"
@@ -380,791 +194,596 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
         className="hidden"
         onChange={async (e) => {
           const file = e.target.files?.[0];
-          if (file && activePage && onReplacePageFromFile) {
-            await onReplacePageFromFile(activePage.id, file);
+          const targetId = replaceTargetIdRef.current;
+          if (file && targetId && onReplacePageFromFile) {
+            await onReplacePageFromFile(targetId, file);
           }
+          replaceTargetIdRef.current = null;
           e.target.value = '';
         }}
       />
 
-      {/* Top Batch Review Header with Auto-Created Timestamped Folder + Inline Rename */}
-      <div className="bg-white border border-slate-200/80 rounded-3xl p-3.5 sm:p-4 space-y-3 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1 min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-base sm:text-lg font-display font-extrabold text-slate-900">
-                {isRtl ? 'مراجعة وتجهيز الصور قبل الحفظ' : 'Review & Tune Before Saving'}
-              </h1>
-              <span className="text-xs font-mono-num font-bold text-teal-700 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-lg">
-                {activeIndex + 1} / {pages.length}
-              </span>
-              {editingTitle ? (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const trimmed = titleDraft.trim();
-                    if (trimmed) {
-                      onUpdatePage(activePage.id, (prev) => ({ ...prev, title: trimmed }));
-                    }
-                    setEditingTitle(false);
-                  }}
-                  className="flex items-center gap-1"
-                >
-                  <input
-                    type="text"
-                    autoFocus
-                    value={titleDraft}
-                    onChange={(e) => setTitleDraft(e.target.value)}
-                    onBlur={() => {
-                      const trimmed = titleDraft.trim();
-                      if (trimmed) {
-                        onUpdatePage(activePage.id, (prev) => ({ ...prev, title: trimmed }));
-                      }
-                      setEditingTitle(false);
-                    }}
-                    className="min-h-[30px] px-2 rounded-lg border border-teal-600 text-xs font-bold text-slate-900 focus:outline-none"
-                  />
-                </form>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTitleDraft(activePage.title);
-                    setEditingTitle(true);
-                  }}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
-                  title={isRtl ? 'تسمية الصفحة' : 'Rename page'}
-                >
-                  <span className="max-w-[140px] truncate">{activePage.title}</span>
-                  <Pencil className="w-3 h-3 text-slate-500" />
-                </button>
-              )}
-            </div>
+      {/* Top Folder Header Bar (Matches Screenshot 1) */}
+      <div className="bg-white border-b border-slate-200 px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 relative z-20">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <button
+            type="button"
+            onClick={() => {
+              if (onBackToFiles) {
+                onBackToFiles();
+              } else if (onSaveBatchToArchive) {
+                onSaveBatchToArchive();
+              } else {
+                onBackToCapture();
+              }
+            }}
+            aria-label={isRtl ? 'رجوع' : 'Back'}
+            className="w-9 h-9 rounded-xl hover:bg-slate-100 text-slate-800 flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            {isRtl ? <ArrowRight className="w-5 h-5" /> : <ArrowLeft className="w-5 h-5" />}
+          </button>
 
-            {/* Folder Bar: Auto-saved folder named after app + date/time, renamable inline */}
-            {activeBatchName && (
-              <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-teal-50/80 border border-teal-200 text-teal-900 text-xs font-semibold">
-                  <FolderOpen className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-                  <span className="text-teal-700/90 hidden sm:inline">
-                    {isRtl ? 'مجلد الحفظ التلقائي:' : 'Auto Folder:'}
-                  </span>
-                  {editingBatchName ? (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        void commitBatchRename();
-                      }}
-                      className="flex items-center gap-1"
-                    >
-                      <input
-                        type="text"
-                        autoFocus
-                        value={batchNameDraft}
-                        onChange={(e) => setBatchNameDraft(e.target.value)}
-                        onBlur={() => void commitBatchRename()}
-                        className="min-h-[28px] min-w-[200px] px-2 rounded-lg border border-teal-600 bg-white text-xs font-bold text-slate-900 focus:outline-none"
-                      />
-                      <button
-                        type="submit"
-                        className="min-h-[28px] px-2 rounded-lg bg-teal-700 text-white text-[11px] font-bold cursor-pointer"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                      </button>
-                    </form>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!onRenameActiveBatch) return;
-                        setBatchNameDraft(activeBatchName);
-                        setEditingBatchName(true);
-                      }}
-                      className="inline-flex items-center gap-1.5 font-bold text-teal-950 hover:text-teal-700 cursor-pointer"
-                      title={isRtl ? 'اضغط لتغيير اسم المجلد' : 'Click to rename folder'}
-                    >
-                      <span className="max-w-[260px] sm:max-w-md truncate">{activeBatchName}</span>
-                      {onRenameActiveBatch && <Pencil className="w-3 h-3 text-teal-700 shrink-0" />}
-                    </button>
-                  )}
-                </div>
-
-                <span className="text-[11px] text-slate-500 font-mono-num">
-                  {approvedCount}/{pages.length} {isRtl ? 'مراجعة' : 'checked'}
-                </span>
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            {onUndoPage && (
-              <button
-                type="button"
-                disabled={!canUndo}
-                onClick={() => onUndoPage(activePage.id)}
-                title={isRtl ? 'تراجع (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
-                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-800 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
-              >
-                <Undo2 className="w-4 h-4 text-teal-700" />
-                <span>{isRtl ? 'تراجع' : 'Undo'}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              disabled={resettingAuto}
-              onClick={handleResetAuto}
-              title={isRtl ? 'إعادة الضبط للوضع التلقائي الذكي' : 'Reset to Smart Auto'}
-              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-800 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+          {editingBatchName ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void commitBatchRename();
+              }}
+              className="flex items-center gap-1 flex-1 max-w-xs"
             >
-              <RotateCcw className={`w-4 h-4 text-teal-700 ${resettingAuto ? 'animate-spin' : ''}`} />
-              <span>{isRtl ? 'إعادة التلقائي' : 'Reset Auto'}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={detectingAi}
-              onClick={handleRunAiDetectCurrent}
-              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <Wand2 className={`w-4 h-4 text-teal-700 ${detectingAi ? 'animate-spin' : ''}`} />
-              <span>
-                {detectingAi
-                  ? isRtl
-                    ? 'جاري تحديد الحواف...'
-                    : 'Detecting...'
-                  : isRtl
-                    ? 'إعادة التحديد التلقائي'
-                    : 'Re-Detect Auto'}
-              </span>
-            </button>
-
-            {pages.length > 1 && (
+              <input
+                type="text"
+                autoFocus
+                value={batchNameDraft}
+                onChange={(e) => setBatchNameDraft(e.target.value)}
+                onBlur={() => void commitBatchRename()}
+                className="w-full min-h-[34px] px-2.5 rounded-lg border border-teal-600 bg-white text-sm font-bold text-slate-900 focus:outline-none"
+              />
               <button
-                type="button"
-                disabled={detectingAllAi}
-                onClick={handleRunAiDetectAll}
-                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                type="submit"
+                className="min-h-[34px] px-2.5 rounded-lg bg-teal-700 text-white text-xs font-bold cursor-pointer"
               >
-                <Sparkles className="w-4 h-4 text-teal-700" />
-                <span>
-                  {detectingAllAi
-                    ? isRtl
-                      ? 'جاري فحص الدفعة...'
-                      : 'Scanning...'
-                    : isRtl
-                      ? 'ضبط الكل'
-                      : 'AI All'}
-                </span>
+                <Check className="w-4 h-4" />
               </button>
-            )}
-
+            </form>
+          ) : (
             <button
               type="button"
               onClick={() => {
-                setDraftCorners(FULL_CORNERS);
-                onUpdatePage(activePage.id, (prev) => ({
-                  ...prev,
-                  corners: FULL_CORNERS,
-                  edgeSource: 'manual',
-                }));
+                if (!onRenameActiveBatch) return;
+                setBatchNameDraft(displayFolderTitle);
+                setEditingBatchName(true);
               }}
-              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              className="flex items-center gap-1.5 min-w-0 text-start group cursor-pointer"
+              title={isRtl ? 'اضغط لتغيير اسم المجلد' : 'Tap to rename folder'}
             >
-              <Maximize2 className="w-4 h-4" />
-              <span className="hidden sm:inline">{isRtl ? 'كامل الصورة' : 'Full Frame'}</span>
-            </button>
-
-            <div className="inline-flex items-center rounded-xl bg-slate-100 p-0.5">
-              <button
-                type="button"
-                onClick={() => onRotatePage(activePage.id, -90)}
-                title={isRtl ? 'تدوير 90° يسار (Shift+R)' : 'Rotate 90° Left (Shift+R)'}
-                aria-label={isRtl ? 'تدوير يسار' : 'Rotate Left'}
-                className="min-h-[36px] px-2.5 py-1 rounded-lg hover:bg-white text-slate-700 text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span className="hidden md:inline">-90°</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onRotatePage(activePage.id, 90)}
-                title={isRtl ? 'تدوير 90° يمين (R)' : 'Rotate 90° Right (R)'}
-                aria-label={isRtl ? 'تدوير يمين' : 'Rotate Right'}
-                className="min-h-[36px] px-2.5 py-1 rounded-lg hover:bg-white text-slate-700 text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-              >
-                <RotateCw className="w-4 h-4" />
-                <span className="hidden md:inline">+90°</span>
-              </button>
-            </div>
-
-            {onStartRetakePage && (
-              <button
-                type="button"
-                onClick={() => onStartRetakePage(activePage.id)}
-                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Camera className="w-4 h-4" />
-                <span>{isRtl ? 'إعادة التقاط' : 'Retake'}</span>
-              </button>
-            )}
-
-            {onReplacePageFromFile && (
-              <button
-                type="button"
-                onClick={() => replaceInputRef.current?.click()}
-                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <ImagePlus className="w-4 h-4 text-teal-700" />
-                <span className="hidden sm:inline">{isRtl ? 'استبدال' : 'Replace'}</span>
-              </button>
-            )}
-
-            {pages.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onDeletePage(activePage.id)}
-                aria-label={isRtl ? 'حذف الصفحة' : 'Delete page'}
-                className="min-h-[40px] min-w-[40px] px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold flex items-center justify-center cursor-pointer"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Mobile View Switcher (Crop Borders vs Live Flattened Result & Filters) */}
-      <div className="lg:hidden grid grid-cols-2 gap-1.5 p-1 bg-slate-200/80 rounded-2xl">
-        <button
-          type="button"
-          onClick={() => setMobileMode('crop')}
-          className={`min-h-[44px] rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-            mobileMode === 'crop'
-              ? 'bg-teal-700 text-white shadow-sm'
-              : 'text-slate-800 hover:text-slate-950'
-          }`}
-        >
-          <Crop className="w-4 h-4" />
-          <span>{isRtl ? 'تعديل الحدود والقص' : 'Adjust Borders'}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setMobileMode('preview')}
-          className={`min-h-[44px] rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-            mobileMode === 'preview'
-              ? 'bg-teal-700 text-white shadow-sm'
-              : 'text-slate-800 hover:text-slate-950'
-          }`}
-        >
-          <Eye className="w-4 h-4" />
-          <span>{isRtl ? 'المعاينة والنمط والضبط' : 'Preview & Filters'}</span>
-        </button>
-      </div>
-
-      {/* Main Split Workspace: Left = Precision Cropper, Right = Live Result + Filters + Quick Sliders */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        {/* Boundary Cropper */}
-        <div
-          className={`lg:col-span-7 flex flex-col gap-2 ${
-            mobileMode === 'crop' ? 'block' : 'hidden lg:flex'
-          }`}
-        >
-          <PerspectiveCropper
-            imageSrc={activePage.originalDataUrl}
-            corners={draftCorners}
-            edgeSource={activePage.edgeSource}
-            lang={lang}
-            maxHeightClass="max-h-[54vh]"
-            onInteractionStart={() => onRecordSnapshot?.(activePage.id)}
-            onChange={(next) => {
-              setDraftCorners(next);
-              onUpdatePage(
-                activePage.id,
-                (prev) => ({
-                  ...prev,
-                  corners: next,
-                  edgeSource: 'manual',
-                }),
-                { skipHistory: true }
-              );
-            }}
-          />
-
-          {/* Mobile mini live thumbnail bar when editing borders */}
-          <div className="lg:hidden bg-white border border-slate-200 rounded-2xl p-2.5 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              {livePreviewUrl && (
-                <img
-                  src={livePreviewUrl}
-                  alt="Live crop preview"
-                  className="w-11 h-14 rounded-lg object-cover border border-slate-200 bg-white shrink-0"
-                />
-              )}
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-slate-900 truncate">
-                  {renderingLive
-                    ? isRtl
-                      ? 'جاري تحديث المعاينة...'
-                      : 'Updating preview...'
-                    : isRtl
-                      ? 'المعاينة جاهزة — اضغط لتغيير النمط'
-                      : 'Preview ready — tap for filters'}
-                </p>
-                <p className="text-[11px] text-slate-500 font-mono-num">
-                  {liveDimensions.w} × {liveDimensions.h} px
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setMobileMode('preview')}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-bold shrink-0 cursor-pointer"
-            >
-              {isRtl ? 'الفلتر والإضاءة' : 'Style & Tune'}
-            </button>
-          </div>
-        </div>
-
-        {/* Live Cropped & Cleaned Result Preview + Filter + Sliders */}
-        <div
-          className={`lg:col-span-5 bg-white border border-slate-200/80 rounded-3xl p-3.5 sm:p-4 flex flex-col justify-between gap-3 shadow-xs ${
-            mobileMode === 'preview' ? 'flex' : 'hidden lg:flex'
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">
-                {isRtl ? 'المعاينة الحية وتغيير النمط' : 'Live Preview & Document Style'}
-              </h2>
-              <p className="text-[11px] text-slate-500 font-mono-num">
-                {liveDimensions.w} × {liveDimensions.h} px
-                {renderingLive ? (isRtl ? ' · جاري التحديث...' : ' · Updating...') : ''}
-              </p>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setCompareOriginal((v) => !v)}
-                title={isRtl ? 'مقارنة قبل / بعد (Space أو C)' : 'Compare Before / After (Space or C)'}
-                className={`min-h-[36px] px-2.5 py-1 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                  compareOriginal
-                    ? 'bg-amber-500 text-slate-950 border-amber-500 font-bold'
-                    : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'
-                }`}
-              >
-                <Eye className="w-3.5 h-3.5" />
-                <span>{compareOriginal ? (isRtl ? 'الأصل (قبل)' : 'Before') : (isRtl ? 'قبل / بعد' : 'Before / After')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSliders((s) => !s)}
-                className={`min-h-[36px] px-2.5 py-1 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                  showSliders
-                    ? 'bg-teal-700 text-white border-teal-700'
-                    : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'
-                }`}
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>{isRtl ? 'ضبط يدوي' : 'Adjust'}</span>
-              </button>
-            </div>
-          </div>
-
-          <div
-            onPointerDown={() => setCompareOriginal(true)}
-            onPointerUp={() => setCompareOriginal(false)}
-            onPointerCancel={() => setCompareOriginal(false)}
-            title={isRtl ? 'اضغط مطولاً أو استعمل زر قبل/بعد للمقارنة السريعة' : 'Press & hold to peek original'}
-            className="relative flex-1 min-h-[240px] max-h-[42vh] bg-slate-100 border border-slate-200 rounded-2xl p-3 flex items-center justify-center overflow-hidden select-none cursor-pointer"
-          >
-            {(compareOriginal ? activePage.originalDataUrl : livePreviewUrl) ? (
-              <img
-                src={compareOriginal ? activePage.originalDataUrl : livePreviewUrl}
-                alt={activePage.title}
-                draggable={false}
-                className="max-w-full max-h-[38vh] w-auto h-auto rounded-lg shadow-md bg-white object-contain pointer-events-none"
-              />
-            ) : (
-              <span className="text-xs text-slate-400">
-                {isRtl ? 'جاري التجهيز...' : 'Preparing...'}
+              <span className="text-sm sm:text-base font-display font-bold text-slate-900 truncate max-w-[170px] sm:max-w-sm">
+                {displayFolderTitle}
               </span>
-            )}
-            <div
-              className={`absolute top-2.5 start-2.5 text-[11px] font-bold px-2.5 py-1 rounded-lg backdrop-blur-sm pointer-events-none ${
-                compareOriginal
-                  ? 'bg-amber-500/95 text-slate-950'
-                  : 'bg-slate-900/80 text-white'
-              }`}
-            >
-              {compareOriginal
-                ? isRtl
-                  ? 'قبل — الصورة الأصلية'
-                  : 'Before — Original'
-                : isRtl
-                  ? 'بعد التهذيب التلقائي'
-                  : 'After — Auto-Cleaned'}
-            </div>
-          </div>
-
-          {/* 4-Filter Preset Strip */}
-          <div className="space-y-2">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-              {(
-                [
-                  { id: 'original', label: isRtl ? 'الأصلي + إزالة الظلال' : 'Original + De-shadow' },
-                  { id: 'enhanced_color', label: isRtl ? 'ألوان محسّنة' : 'Magic Color' },
-                  { id: 'grayscale', label: isRtl ? 'رمادي للأرشيف' : 'Grayscale' },
-                  { id: 'bw_contrast', label: isRtl ? 'أبيض وأسود للطباعة' : 'B&W Print' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => handleFilterChange(opt.id)}
-                  className={`min-h-[40px] px-2 py-1.5 rounded-xl border text-[11px] font-bold leading-tight transition-colors cursor-pointer ${
-                    activePage.enhancements.filter === opt.id
-                      ? 'bg-teal-700 text-white border-teal-700 shadow-xs'
-                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Smooth Inline Sliders Drawer */}
-            {showSliders && (
-              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
-                <MiniSlider
-                  label={isRtl ? 'إزالة الظلال' : 'Shadow Removal'}
-                  value={activePage.enhancements.shadowRemoval}
-                  min={0}
-                  max={100}
-                  suffix="%"
-                  onChange={(v) => updateEnhancement('shadowRemoval', v)}
-                />
-                <MiniSlider
-                  label={isRtl ? 'تقليل اللمعان والانعكاس' : 'Glare Reduction'}
-                  value={activePage.enhancements.glareReduction}
-                  min={0}
-                  max={100}
-                  suffix="%"
-                  onChange={(v) => updateEnhancement('glareReduction', v)}
-                />
-                <MiniSlider
-                  label={isRtl ? 'السطوع' : 'Brightness'}
-                  value={activePage.enhancements.brightness}
-                  min={-40}
-                  max={40}
-                  onChange={(v) => updateEnhancement('brightness', v)}
-                />
-                <MiniSlider
-                  label={isRtl ? 'التباين' : 'Contrast'}
-                  value={activePage.enhancements.contrast}
-                  min={-40}
-                  max={50}
-                  onChange={(v) => updateEnhancement('contrast', v)}
-                />
-                <MiniSlider
-                  label={isRtl ? 'الحدة والوضوح' : 'Sharpness'}
-                  value={activePage.enhancements.sharpness}
-                  min={0}
-                  max={100}
-                  suffix="%"
-                  onChange={(v) => updateEnhancement('sharpness', v)}
-                />
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  <button
-                    type="button"
-                    disabled={resettingAuto}
-                    onClick={handleResetAuto}
-                    className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>{isRtl ? 'إعادة للوضع التلقائي' : 'Reset Auto'}</span>
-                  </button>
-                  {pages.length > 1 && onApplyEnhancementsToAll && (
-                    <button
-                      type="button"
-                      onClick={() => onApplyEnhancementsToAll(activePage.enhancements)}
-                      className="flex-1 min-h-[34px] px-2.5 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-[11px] font-bold cursor-pointer"
-                    >
-                      {isRtl
-                        ? `تطبيق هذا النمط على الكل (${pages.length})`
-                        : `Apply style to all (${pages.length})`}
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {!showSliders && pages.length > 1 && onApplyFilterToAll && (
-              <button
-                type="button"
-                onClick={() => onApplyFilterToAll(activePage.enhancements.filter)}
-                className="w-full min-h-[34px] px-3 py-1 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-[11px] font-semibold transition-colors cursor-pointer"
-              >
-                {isRtl
-                  ? `تطبيق هذا النمط على كل الصفحات (${pages.length})`
-                  : `Apply filter to all ${pages.length} pages`}
-              </button>
-            )}
-          </div>
+              {onRenameActiveBatch && (
+                <Pencil className="w-3.5 h-3.5 text-slate-500 group-hover:text-teal-700 shrink-0" />
+              )}
+            </button>
+          )}
         </div>
-      </div>
 
-      {/* Batch Thumbnails Strip + Mode Switcher & Explicit Approval/Save Actions */}
-      <div className="bg-white border border-slate-200/80 rounded-3xl p-3.5 sm:p-4 space-y-3 shadow-xs">
-        {pages.length > 1 && (
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={activeIndex <= 0}
-              onClick={() => onSelectPage(pages[activeIndex - 1].id)}
-              aria-label={isRtl ? 'السابق' : 'Previous'}
-              className="min-h-[44px] min-w-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-35 flex items-center justify-center text-slate-700 cursor-pointer shrink-0"
-            >
-              {isRtl ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
-            </button>
-
-            <div className="flex-1 flex items-center gap-2 overflow-x-auto pb-1">
-              {pages.map((p, idx) => {
-                const isSelected = p.id === activePage.id;
-                return (
-                  <div
-                    key={p.id}
-                    draggable
-                    onDragStart={() => setDraggedPageId(p.id)}
-                    onDragOver={(e) => {
-                      if (draggedPageId && draggedPageId !== p.id) {
-                        e.preventDefault();
-                      }
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (draggedPageId && draggedPageId !== p.id && onReorderPage) {
-                        onReorderPage(draggedPageId, p.id);
-                      }
-                      setDraggedPageId(null);
-                    }}
-                    onDragEnd={() => setDraggedPageId(null)}
-                    className={`relative p-1.5 rounded-xl border flex items-center gap-2 shrink-0 transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'border-teal-700 bg-teal-50 ring-2 ring-teal-600/20'
-                        : 'border-slate-200 bg-white hover:bg-slate-50'
-                    } ${draggedPageId === p.id ? 'opacity-50' : ''}`}
-                    onClick={() => onSelectPage(p.id)}
-                  >
-                    <img
-                      src={p.id === activePage.id && livePreviewUrl ? livePreviewUrl : p.processedDataUrl}
-                      alt={p.title}
-                      className="w-10 h-12 rounded-lg object-cover bg-white border border-slate-200"
-                    />
-                    <div className="text-start pe-1">
-                      <span className="block text-xs font-mono-num font-bold text-slate-900">
-                        {String(idx + 1).padStart(2, '0')}
-                      </span>
-                      <span className="block text-[10px] font-semibold text-teal-700">
-                        {p.cropApproved
-                          ? isRtl
-                            ? 'تمت المراجعة'
-                            : 'Ready'
-                          : isRtl
-                            ? 'مراجعة'
-                            : 'Review'}
-                      </span>
-                      {onMovePage && (
-                        <div className="flex items-center gap-1 mt-1" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            type="button"
-                            disabled={idx === 0}
-                            onClick={() => onMovePage(p.id, -1)}
-                            aria-label={isRtl ? 'تقديم' : 'Move earlier'}
-                            className="w-5 h-5 rounded bg-slate-100 hover:bg-slate-200 disabled:opacity-30 flex items-center justify-center text-slate-700"
-                          >
-                            {isRtl ? <ChevronRight className="w-3 h-3" /> : <ChevronLeft className="w-3 h-3" />}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={idx === pages.length - 1}
-                            onClick={() => onMovePage(p.id, 1)}
-                            aria-label={isRtl ? 'تأخير' : 'Move later'}
-                            className="w-5 h-5 rounded bg-slate-100 hover:bg-slate-200 disabled:opacity-30 flex items-center justify-center text-slate-700"
-                          >
-                            {isRtl ? <ChevronLeft className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              disabled={activeIndex >= pages.length - 1}
-              onClick={() => onSelectPage(pages[activeIndex + 1].id)}
-              aria-label={isRtl ? 'التالي' : 'Next'}
-              className="min-h-[44px] min-w-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-35 flex items-center justify-center text-slate-700 cursor-pointer shrink-0"
-            >
-              {isRtl ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-            </button>
-          </div>
-        )}
-
-        {/* Primary Approval + Save in Timestamped Folder */}
-        <div className="flex flex-wrap items-center gap-2.5">
+        {/* Right/End Toolbar Controls */}
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={handleApproveCurrentPage}
-            className="flex-1 min-w-[180px] min-h-[48px] px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            onClick={() => onApproveAllAndContinue('card-a4')}
+            className="min-h-[34px] px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold flex items-center gap-1 cursor-pointer"
           >
-            <Check className="w-5 h-5 shrink-0" />
-            <span>
-              {pages.length > 1 && activeIndex < pages.length - 1
+            <span>{isRtl ? 'بطاقة +' : 'Card +'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSelectMode((s) => !s);
+              if (selectMode) setSelectedIds([]);
+            }}
+            title={isRtl ? 'تحديد صفحات' : 'Select pages'}
+            className={`min-h-[34px] px-2.5 rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+              selectMode
+                ? 'bg-teal-700 text-white'
+                : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+            }`}
+          >
+            <CheckSquare className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">
+              {selectMode
                 ? isRtl
-                  ? 'موافق على الصفحة ← التالية'
-                  : 'Approve Page → Next'
+                  ? 'إلغاء التحديد'
+                  : 'Done'
                 : isRtl
-                  ? 'اعتماد التعديل والمتابعة'
-                  : 'Approve & Continue'}
+                  ? 'تحديد'
+                  : 'Select'}
             </span>
           </button>
 
-          {pages.length > 1 && (
+          {onPrintBatch && (
             <button
               type="button"
-              onClick={() => handleApproveAll(preferCardNext ? 'card-a4' : 'edit')}
-              className="min-h-[48px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              onClick={() =>
+                onPrintBatch(selectedIds.length > 0 ? selectedIds : undefined)
+              }
+              title={
+                selectedIds.length > 0
+                  ? isRtl
+                    ? `طباعة المحدد (${selectedIds.length})`
+                    : `Print Selected (${selectedIds.length})`
+                  : isRtl
+                    ? 'طباعة الملف بالكامل'
+                    : 'Print All'
+              }
+              className="min-h-[34px] px-2.5 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 text-xs font-bold flex items-center gap-1 cursor-pointer"
             >
-              <CheckCheck className="w-4 h-4 text-teal-400" />
-              <span>
-                {isRtl
-                  ? `اعتماد الكل (${pages.length})`
-                  : `Approve All (${pages.length})`}
+              <Printer className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">
+                {selectedIds.length > 0
+                  ? isRtl
+                    ? `طباعة (${selectedIds.length})`
+                    : `Print (${selectedIds.length})`
+                  : isRtl
+                    ? 'طباعة'
+                    : 'Print'}
               </span>
             </button>
           )}
 
-          {onSaveBatchToArchive && (
+          <div className="relative">
             <button
               type="button"
-              onClick={onSaveBatchToArchive}
-              className="min-h-[48px] px-3.5 py-2.5 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+              onClick={() => setShowMoreMenu((v) => !v)}
+              aria-label={isRtl ? 'المزيد' : 'More'}
+              className="w-9 h-9 rounded-xl hover:bg-slate-100 text-slate-700 flex items-center justify-center cursor-pointer"
             >
-              <FolderCheck className="w-4 h-4 text-teal-700" />
-              <span>{isRtl ? 'حفظ في المجلد' : 'Save Folder'}</span>
+              <MoreVertical className="w-4 h-4" />
             </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onBackToCapture}
-            className="min-h-[48px] px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <Plus className="w-4 h-4 text-teal-700" />
-            <span>{isRtl ? 'إضافة صور للمجلد' : 'Add Photos'}</span>
-          </button>
-        </div>
-
-        {/* Direct Mode-Switch Strip: PDF, Card A4, Word, Excel, Print */}
-        <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-bold text-slate-500 me-1">
-            {isRtl ? 'تحويل أو متابعة كـ:' : 'Switch mode to:'}
-          </span>
-          <button
-            type="button"
-            onClick={() => handleApproveAll('export')}
-            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <FileDown className="w-3.5 h-3.5" />
-            <span>{isRtl ? 'ملف PDF' : 'PDF'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleApproveAll('word')}
-            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <FileText className="w-3.5 h-3.5" />
-            <span>{isRtl ? 'ملف Word' : 'Word (.docx)'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleApproveAll('excel')}
-            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span>{isRtl ? 'جدول Excel' : 'Excel (.xlsx)'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleApproveAll('card-a4')}
-            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <CreditCard className="w-3.5 h-3.5" />
-            <span>{isRtl ? 'بطاقة A4 1:1' : 'Card A4'}</span>
-          </button>
-            {onPrintBatch && (
-            <button
-              type="button"
-              onClick={onPrintBatch}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5 text-teal-700" />
-              <span>{isRtl ? 'طباعة' : 'Print'}</span>
-            </button>
-          )}
-          <span className="hidden lg:inline-flex items-center gap-2 text-[11px] text-slate-400 font-mono-num ms-auto">
-            <span>[1-4] {isRtl ? 'فلاتر' : 'Filters'}</span>
-            <span>·</span>
-            <span>[Space] {isRtl ? 'مقارنة' : 'Compare'}</span>
-            <span>·</span>
-            <span>[R] {isRtl ? 'تدوير' : 'Rotate'}</span>
-            <span>·</span>
-            <span>[Ctrl+Z] {isRtl ? 'تراجع' : 'Undo'}</span>
-            <span>·</span>
-            <span>[Enter] {isRtl ? 'اعتماد' : 'Approve'}</span>
-          </span>
+            {showMoreMenu && (
+              <div className="absolute end-0 top-10 w-52 bg-white rounded-2xl border border-slate-200 shadow-xl py-1.5 z-30">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreMenu(false);
+                    onApproveAllAndContinue('export');
+                  }}
+                  className="w-full px-3.5 py-2.5 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <FileDown className="w-4 h-4 text-rose-600" />
+                  <span>{isRtl ? 'تصدير PDF وحفظ' : 'Export & Save PDF'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreMenu(false);
+                    onApproveAllAndContinue('excel');
+                  }}
+                  className="w-full px-3.5 py-2.5 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+                  <span>{isRtl ? 'استخراج إلى Excel' : 'Extract to Excel'}</span>
+                </button>
+                {onSaveBatchToArchive && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMoreMenu(false);
+                      onSaveBatchToArchive();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                  >
+                    <FolderCheck className="w-4 h-4 text-teal-700" />
+                    <span>{isRtl ? 'حفظ والعودة للملفات' : 'Save & Back to Files'}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
+
+      {/* Sub-info / Quick Selection Action Strip */}
+      {(selectMode || selectedIds.length > 0) && (
+        <div className="bg-teal-50 border-b border-teal-200 px-4 py-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-teal-900">
+            <span>
+              {isRtl
+                ? `تم تحديد ${selectedIds.length} من ${pages.length} صفحات`
+                : `${selectedIds.length} of ${pages.length} selected`}
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                setSelectedIds(
+                  selectedIds.length === pages.length ? [] : pages.map((p) => p.id)
+                )
+              }
+              className="underline text-teal-700 cursor-pointer"
+            >
+              {selectedIds.length === pages.length
+                ? isRtl
+                  ? 'إلغاء الكل'
+                  : 'Deselect All'
+                : isRtl
+                  ? 'تحديد الكل'
+                  : 'Select All'}
+            </button>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {onPrintBatch && (
+              <button
+                type="button"
+                disabled={selectedIds.length === 0}
+                onClick={() => onPrintBatch(selectedIds)}
+                className="min-h-[32px] px-3 rounded-lg bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>{isRtl ? 'طباعة المحدد' : 'Print Selected'}</span>
+              </button>
+            )}
+            {selectedIds.length === 1 && (
+              <button
+                type="button"
+                onClick={() => handleOpenEditPage(selectedIds[0])}
+                className="min-h-[32px] px-3 rounded-lg bg-white border border-teal-300 text-teal-900 text-xs font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>{isRtl ? 'تعديل الصورة' : 'Edit Photo'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Main 2-Column Clean Page Grid (Exact CamScanner Folder Gallery Layout) */}
+      <div className="flex-1 p-3.5 sm:p-5 overflow-y-auto">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-5 max-w-5xl mx-auto">
+          {pages.map((page, idx) => {
+            const isSelected = selectedIds.includes(page.id);
+            const isCurrent = page.id === activePage?.id;
+            const pageNum = String(idx + 1).padStart(2, '0');
+            return (
+              <div
+                key={page.id}
+                draggable
+                onDragStart={() => setDraggedPageId(page.id)}
+                onDragOver={(e) => {
+                  if (draggedPageId && draggedPageId !== page.id) e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (draggedPageId && draggedPageId !== page.id && onReorderPage) {
+                    onReorderPage(draggedPageId, page.id);
+                  }
+                  setDraggedPageId(null);
+                }}
+                onDragEnd={() => setDraggedPageId(null)}
+                className={`group flex flex-col items-center gap-2 transition-all ${
+                  draggedPageId === page.id ? 'opacity-50' : ''
+                }`}
+              >
+                <div
+                  onClick={() => {
+                    onSelectPage(page.id);
+                    if (selectMode) {
+                      toggleSelectId(page.id);
+                    } else {
+                      setViewerPageId(page.id);
+                    }
+                  }}
+                  className={`relative w-full aspect-[3/4] rounded-xl bg-white overflow-hidden cursor-pointer transition-all shadow-sm hover:shadow-md ${
+                    isSelected
+                      ? 'ring-3 ring-teal-600 border border-teal-600'
+                      : isCurrent
+                        ? 'border-2 border-teal-600/60'
+                        : 'border border-slate-200/90 hover:border-slate-300'
+                  }`}
+                >
+                  <img
+                    src={page.processedDataUrl}
+                    alt={page.title}
+                    className="w-full h-full object-contain bg-white p-1"
+                  />
+
+                  {/* Top-start Selection Checkbox */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleSelectId(page.id);
+                    }}
+                    aria-label={isRtl ? 'تحديد للطباعة' : 'Select page'}
+                    className={`absolute top-2 start-2 w-6 h-6 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+                      isSelected
+                        ? 'bg-teal-600 text-white shadow-sm'
+                        : selectMode
+                          ? 'bg-white/95 border border-slate-400 text-transparent'
+                          : 'bg-white/85 border border-slate-300 text-transparent opacity-0 group-hover:opacity-100'
+                    }`}
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                  </button>
+
+                  {/* Top-end Quick Single-Page Print */}
+                  {onPrintBatch && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPrintBatch([page.id]);
+                      }}
+                      title={isRtl ? `طباعة صفحة ${pageNum}` : `Print page ${pageNum}`}
+                      className="absolute top-2 end-2 w-7 h-7 rounded-lg bg-white/95 hover:bg-teal-700 text-slate-700 hover:text-white border border-slate-200 shadow-xs flex items-center justify-center opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-all cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+
+                  {/* Quick Edit Corner Icon (only triggers Edit when user clicks it!) */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleOpenEditPage(page.id);
+                    }}
+                    title={isRtl ? 'تحرير وقص هذه الصورة' : 'Edit this page'}
+                    className="absolute bottom-2 end-2 w-7 h-7 rounded-lg bg-slate-900/80 hover:bg-teal-700 text-white shadow-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-all cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Centered Page Number (01, 02, 03, 04...) */}
+                <span className="text-xs font-mono-num font-bold text-slate-600 select-none">
+                  {pageNum}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Bottom Action Bar (Matches Screenshot 1: إضافة | تحرير | مشاركة | إلى Word | التوقيع | طباعة) */}
+      <div className="bg-white border-t border-slate-200 px-2 sm:px-4 py-2 relative z-20">
+        {showAddMenu && (
+          <div className="absolute bottom-16 start-3 bg-white border border-slate-200 rounded-2xl shadow-xl p-1.5 flex flex-col gap-1 z-30 min-w-[180px]">
+            <button
+              type="button"
+              onClick={() => {
+                setShowAddMenu(false);
+                onBackToCapture();
+              }}
+              className="px-3 py-2 rounded-xl hover:bg-slate-50 text-xs font-bold text-slate-800 flex items-center gap-2 cursor-pointer"
+            >
+              <Camera className="w-4 h-4 text-teal-700" />
+              <span>{isRtl ? 'التقاط بالكاميرا' : 'Scan with Camera'}</span>
+            </button>
+            {onAppendPhotos && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddMenu(false);
+                  appendGalleryInputRef.current?.click();
+                }}
+                className="px-3 py-2 rounded-xl hover:bg-slate-50 text-xs font-bold text-slate-800 flex items-center gap-2 cursor-pointer"
+              >
+                <ImagePlus className="w-4 h-4 text-sky-600" />
+                <span>{isRtl ? 'إضافة صور من الجهاز' : 'Import Photos'}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="grid grid-cols-6 gap-1 max-w-2xl mx-auto">
+          <button
+            type="button"
+            onClick={() => setShowAddMenu((v) => !v)}
+            className="flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl hover:bg-slate-100 text-slate-800 cursor-pointer"
+          >
+            <Plus className="w-5 h-5 text-slate-800" />
+            <span className="text-[11px] font-semibold">{isRtl ? 'إضافة' : 'Add'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleOpenEditPage()}
+            className="flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl hover:bg-slate-100 text-slate-800 cursor-pointer"
+          >
+            <SlidersHorizontal className="w-5 h-5 text-slate-800" />
+            <span className="text-[11px] font-semibold">{isRtl ? 'تحرير' : 'Edit'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (onShareFolderPdf) {
+                void onShareFolderPdf(selectedIds.length > 0 ? selectedIds : undefined);
+              } else {
+                onApproveAllAndContinue('export');
+              }
+            }}
+            className="flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl hover:bg-slate-100 text-slate-800 cursor-pointer"
+          >
+            <Share2 className="w-5 h-5 text-slate-800" />
+            <span className="text-[11px] font-semibold">{isRtl ? 'مشاركة' : 'Share'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onApproveAllAndContinue('word')}
+            className="flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl hover:bg-slate-100 text-slate-800 cursor-pointer"
+          >
+            <FileText className="w-5 h-5 text-slate-800" />
+            <span className="text-[11px] font-semibold">{isRtl ? 'إلى Word' : 'To Word'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenSignaturePage}
+            className="flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl hover:bg-slate-100 text-slate-800 cursor-pointer"
+          >
+            <PenTool className="w-5 h-5 text-slate-800" />
+            <span className="text-[11px] font-semibold">{isRtl ? 'التوقيع' : 'Sign'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onPrintBatch?.(selectedIds.length > 0 ? selectedIds : undefined)}
+            className="flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl hover:bg-teal-50 text-teal-800 cursor-pointer"
+          >
+            <Printer className="w-5 h-5 text-teal-700" />
+            <span className="text-[11px] font-bold">{isRtl ? 'طباعة' : 'Print'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Full-Page Clean Preview Lightbox Modal (Opens on tap; Edit only when requested!) */}
+      {viewerPage && (
+        <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-xs flex flex-col">
+          {/* Lightbox Header */}
+          <div className="px-4 py-3 flex items-center justify-between text-white border-b border-white/10">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setViewerPageId(null)}
+                className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+              <div className="min-w-0">
+                <p className="text-sm font-bold truncate">{viewerPage.title}</p>
+                <p className="text-[11px] text-slate-300 font-mono-num">
+                  {String(viewerIndex + 1).padStart(2, '0')} /{' '}
+                  {String(pages.length).padStart(2, '0')}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {onPrintBatch && (
+                <button
+                  type="button"
+                  onClick={() => onPrintBatch([viewerPage.id])}
+                  className="min-h-[38px] px-3 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>{isRtl ? 'طباعة هذه الصفحة' : 'Print Page'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleOpenEditPage(viewerPage.id)}
+                className="min-h-[38px] px-3 rounded-xl bg-white text-slate-900 hover:bg-slate-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <SlidersHorizontal className="w-4 h-4 text-teal-700" />
+                <span>{isRtl ? 'تحرير / قص' : 'Edit / Crop'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Image Stage */}
+          <div className="flex-1 relative flex items-center justify-center p-4 overflow-hidden">
+            {viewerIndex > 0 && (
+              <button
+                type="button"
+                onClick={() => setViewerPageId(pages[viewerIndex - 1].id)}
+                className="absolute start-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+              >
+                {isRtl ? <ChevronRight className="w-5 h-5" /> : <ChevronLeft className="w-5 h-5" />}
+              </button>
+            )}
+
+            <img
+              src={viewerPage.processedDataUrl}
+              alt={viewerPage.title}
+              className="max-w-full max-h-full object-contain rounded-lg shadow-2xl bg-white"
+            />
+
+            {viewerIndex < pages.length - 1 && (
+              <button
+                type="button"
+                onClick={() => setViewerPageId(pages[viewerIndex + 1].id)}
+                className="absolute end-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+              >
+                {isRtl ? <ChevronLeft className="w-5 h-5" /> : <ChevronRight className="w-5 h-5" />}
+              </button>
+            )}
+          </div>
+
+          {/* Lightbox Bottom Bar */}
+          <div className="px-4 py-3 border-t border-white/10 flex flex-wrap items-center justify-center gap-2 text-white">
+            <button
+              type="button"
+              onClick={() => onRotatePage(viewerPage.id, 90)}
+              className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <RotateCw className="w-4 h-4" />
+              <span>{isRtl ? 'تدوير 90°' : 'Rotate 90°'}</span>
+            </button>
+            {onStartRetakePage && (
+              <button
+                type="button"
+                onClick={() => {
+                  const id = viewerPage.id;
+                  setViewerPageId(null);
+                  onStartRetakePage(id);
+                }}
+                className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Camera className="w-4 h-4 text-amber-400" />
+                <span>{isRtl ? 'إعادة التقاط' : 'Retake'}</span>
+              </button>
+            )}
+            {onReplacePageFromFile && (
+              <button
+                type="button"
+                onClick={() => {
+                  replaceTargetIdRef.current = viewerPage.id;
+                  replaceInputRef.current?.click();
+                }}
+                className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <ImagePlus className="w-4 h-4 text-teal-400" />
+                <span>{isRtl ? 'استبدال' : 'Replace'}</span>
+              </button>
+            )}
+            {confirmDeleteId === viewerPage.id ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextPage = pages[viewerIndex + 1] ?? pages[viewerIndex - 1] ?? null;
+                    onDeletePage(viewerPage.id);
+                    setConfirmDeleteId(null);
+                    setViewerPageId(nextPage ? nextPage.id : null);
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer"
+                >
+                  {isRtl ? 'تأكيد الحذف' : 'Confirm Delete'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteId(null)}
+                  className="min-h-[38px] px-3 rounded-xl bg-white/15 text-xs cursor-pointer"
+                >
+                  {isRtl ? 'إلغاء' : 'Cancel'}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteId(viewerPage.id)}
+                className="min-h-[38px] px-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>{isRtl ? 'حذف' : 'Delete'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
-
-interface MiniSliderProps {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  suffix?: string;
-  onChange: (val: number) => void;
-}
-
-const MiniSlider: React.FC<MiniSliderProps> = ({
-  label,
-  value,
-  min,
-  max,
-  suffix = '',
-  onChange,
-}) => (
-  <div className="space-y-1">
-    <div className="flex items-center justify-between text-[11px]">
-      <span className="font-semibold text-slate-700">{label}</span>
-      <span className="font-mono-num text-teal-700 font-bold" dir="ltr">
-        {value > 0 && min < 0 ? `+${value}` : value}
-        {suffix}
-      </span>
-    </div>
-    <input
-      type="range"
-      min={min}
-      max={max}
-      value={value}
-      onChange={(e) => onChange(Number(e.target.value))}
-      className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-teal-700"
-    />
-  </div>
-);
