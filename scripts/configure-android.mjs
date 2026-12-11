@@ -13,7 +13,7 @@ if (!fs.existsSync(androidDir)) {
 }
 
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'));
-const rawVersion = String(pkg.version || '1.7.3').replace(/^v/, '');
+const rawVersion = String(pkg.version || '1.7.4').replace(/^v/, '');
 const [maj = 1, min = 7, pat = 0] = rawVersion.split('.').map((n) => parseInt(n, 10) || 0);
 const versionCode = maj * 10000 + min * 100 + pat;
 
@@ -24,6 +24,25 @@ if (fs.existsSync(appBuildGradlePath)) {
   gradle = gradle
     .replace(/versionCode\s+\d+/, `versionCode ${versionCode}`)
     .replace(/versionName\s+"[^"]+"/, `versionName "${rawVersion}"`);
+
+  if (!gradle.includes('splits {')) {
+    const splitsBlock = `
+    splits {
+        abi {
+            enable true
+            reset()
+            include 'armeabi-v7a', 'arm64-v8a', 'x86_64'
+            universalApk true
+        }
+    }
+    packagingOptions {
+        exclude 'META-INF/DEPENDENCIES'
+        exclude 'META-INF/LICENSE*'
+        exclude 'META-INF/NOTICE*'
+    }
+`;
+    gradle = gradle.replace(/defaultConfig\s*\{/, `${splitsBlock}\n    defaultConfig {`);
+  }
 
   if (!gradle.includes('ANDROID_KEYSTORE_PATH')) {
     const signingBlock = `
@@ -111,8 +130,22 @@ if (fs.existsSync(manifestPath)) {
     );
   }
 
+  if (!manifest.includes('android:scheme="alidrisiscan"')) {
+    const deepLinkFilter = `
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="alidrisiscan" android:host="auth-callback" />
+            </intent-filter>`;
+    manifest = manifest.replace(
+      /(<activity[\s\S]*?MainActivity[\s\S]*?)(<\/activity>)/,
+      `$1${deepLinkFilter}\n        $2`
+    );
+  }
+
   fs.writeFileSync(manifestPath, manifest, 'utf-8');
-  console.log('Configured AndroidManifest.xml camera, storage & update permissions');
+  console.log('Configured AndroidManifest.xml camera, storage, update & deep-link permissions');
 }
 
 // 4a. Ensure FileProvider paths cover cache, internal files, and external dirs for native share/print
@@ -130,7 +163,7 @@ const filePathsXml = `<?xml version="1.0" encoding="utf-8"?>
 fs.writeFileSync(path.join(xmlDir, 'file_paths.xml'), filePathsXml, 'utf-8');
 console.log('Configured res/xml/file_paths.xml for Android FileProvider sharing');
 
-// 4b. Configure MainActivity.java with Native Print, FileProvider Share, Downloads Save, External URL Opener & Google Auth popups
+// 4b. Configure MainActivity.java with Native Print, FileProvider Share, Downloads Save, External URL Opener, Safe Area Insets & Google Auth popups
 const mainActivityDir = path.join(
   androidDir,
   'app',
@@ -156,6 +189,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Message;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
@@ -164,6 +199,7 @@ import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -173,19 +209,30 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import androidx.core.content.FileProvider;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.util.Locale;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
 
     private WebView activePrintWebView = null;
+    private Dialog activeAuthDialog = null;
+    private volatile String pendingDeepLinkAuthUrl = null;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private static void cleanWebViewUserAgent(WebSettings settings) {
         String ua = settings.getUserAgentString();
@@ -266,7 +313,55 @@ public class MainActivity extends BridgeActivity {
         return Base64.decode(clean, Base64.DEFAULT);
     }
 
+    private void dismissActiveAuthDialog() {
+        if (activeAuthDialog != null) {
+            try {
+                if (activeAuthDialog.isShowing()) {
+                    activeAuthDialog.dismiss();
+                }
+            } catch (Exception ignored) {
+            }
+            activeAuthDialog = null;
+        }
+    }
+
+    private void dispatchAuthUrlToWebView(final String url) {
+        if (url == null || url.isEmpty()) return;
+        pendingDeepLinkAuthUrl = url;
+        if (this.bridge == null || this.bridge.getWebView() == null) {
+            return;
+        }
+        final WebView wv = this.bridge.getWebView();
+        runOnUiThread(() -> {
+            dismissActiveAuthDialog();
+            String js = "window.dispatchEvent(new CustomEvent('idrisi-native-auth',{detail:{url:"
+                + JSONObject.quote(url)
+                + "}}));";
+            wv.evaluateJavascript(js, null);
+        });
+    }
+
+    private void handleAuthIntent(Intent intent) {
+        if (intent == null) return;
+        Uri data = intent.getData();
+        if (data != null && "alidrisiscan".equalsIgnoreCase(data.getScheme())) {
+            dispatchAuthUrlToWebView(data.toString());
+        }
+    }
+
     private class AlIdrisiNativeBridge {
+
+        @JavascriptInterface
+        public void closeAuthPopup() {
+            runOnUiThread(MainActivity.this::dismissActiveAuthDialog);
+        }
+
+        @JavascriptInterface
+        public String consumePendingAuthUrl() {
+            String url = pendingDeepLinkAuthUrl;
+            pendingDeepLinkAuthUrl = null;
+            return url != null ? url : "";
+        }
 
         @JavascriptInterface
         public boolean printHtmlDocument(final String htmlContent, final String jobName) {
@@ -464,9 +559,50 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private void applySystemBarSafeInsets() {
+        try {
+            WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
+            WindowInsetsControllerCompat controller =
+                new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
+            controller.setAppearanceLightStatusBars(true);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                controller.setAppearanceLightNavigationBars(true);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                getWindow().setStatusBarColor(Color.WHITE);
+                getWindow().setNavigationBarColor(Color.WHITE);
+            }
+
+            View contentRoot = findViewById(android.R.id.content);
+            if (contentRoot != null) {
+                contentRoot.setBackgroundColor(Color.WHITE);
+                ViewCompat.setOnApplyWindowInsetsListener(contentRoot, (v, windowInsets) -> {
+                    Insets insets = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.systemBars()
+                            | WindowInsetsCompat.Type.displayCutout()
+                            | WindowInsetsCompat.Type.ime()
+                    );
+                    v.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+                    return WindowInsetsCompat.CONSUMED;
+                });
+                ViewCompat.requestApplyInsets(contentRoot);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleAuthIntent(intent);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        applySystemBarSafeInsets();
+
         if (this.bridge == null || this.bridge.getWebView() == null) {
             return;
         }
@@ -524,11 +660,16 @@ public class MainActivity extends BridgeActivity {
                     }
                 }
 
+                dismissActiveAuthDialog();
+
                 final Dialog authDialog = new Dialog(
                     MainActivity.this,
                     android.R.style.Theme_DeviceDefault_Light_NoActionBar
                 );
+                activeAuthDialog = authDialog;
+
                 final WebView popupWebView = new WebView(MainActivity.this);
+                popupWebView.setVisibility(View.INVISIBLE);
                 WebSettings popupSettings = popupWebView.getSettings();
                 popupSettings.setJavaScriptEnabled(true);
                 popupSettings.setDomStorageEnabled(true);
@@ -541,6 +682,15 @@ public class MainActivity extends BridgeActivity {
                 LinearLayout root = new LinearLayout(MainActivity.this);
                 root.setOrientation(LinearLayout.VERTICAL);
                 root.setBackgroundColor(Color.WHITE);
+                ViewCompat.setOnApplyWindowInsetsListener(root, (v, windowInsets) -> {
+                    Insets insets = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.systemBars()
+                            | WindowInsetsCompat.Type.displayCutout()
+                            | WindowInsetsCompat.Type.ime()
+                    );
+                    v.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+                    return WindowInsetsCompat.CONSUMED;
+                });
 
                 LinearLayout header = new LinearLayout(MainActivity.this);
                 header.setOrientation(LinearLayout.HORIZONTAL);
@@ -577,6 +727,41 @@ public class MainActivity extends BridgeActivity {
                 closeBtn.setOnClickListener(v -> authDialog.cancel());
                 header.addView(closeBtn);
 
+                final FrameLayout contentContainer = new FrameLayout(MainActivity.this);
+                contentContainer.setBackgroundColor(Color.parseColor("#F8FAFC"));
+
+                final LinearLayout loadingOverlay = new LinearLayout(MainActivity.this);
+                loadingOverlay.setOrientation(LinearLayout.VERTICAL);
+                loadingOverlay.setGravity(Gravity.CENTER);
+                loadingOverlay.setBackgroundColor(Color.parseColor("#F8FAFC"));
+                loadingOverlay.setPadding(padH * 2, padH * 2, padH * 2, padH * 2);
+
+                ProgressBar spinner = new ProgressBar(MainActivity.this);
+                loadingOverlay.addView(spinner);
+
+                TextView loadingLabel = new TextView(MainActivity.this);
+                loadingLabel.setText("جاري الاتصال بحساب Google...");
+                loadingLabel.setTextColor(Color.parseColor("#0F172A"));
+                loadingLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                loadingLabel.setPadding(0, padV, 0, 0);
+                loadingLabel.setGravity(Gravity.CENTER);
+                loadingOverlay.addView(loadingLabel);
+
+                contentContainer.addView(
+                    popupWebView,
+                    new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                );
+                contentContainer.addView(
+                    loadingOverlay,
+                    new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                );
+
                 root.addView(
                     header,
                     new LinearLayout.LayoutParams(
@@ -585,7 +770,7 @@ public class MainActivity extends BridgeActivity {
                     )
                 );
                 root.addView(
-                    popupWebView,
+                    contentContainer,
                     new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         0,
@@ -595,6 +780,9 @@ public class MainActivity extends BridgeActivity {
 
                 authDialog.setContentView(root);
                 authDialog.setOnDismissListener(d -> {
+                    if (activeAuthDialog == authDialog) {
+                        activeAuthDialog = null;
+                    }
                     try {
                         popupWebView.stopLoading();
                         popupWebView.destroy();
@@ -605,26 +793,36 @@ public class MainActivity extends BridgeActivity {
                 popupWebView.setWebChromeClient(new WebChromeClient() {
                     @Override
                     public void onCloseWindow(WebView window) {
-                        try {
-                            if (authDialog.isShowing()) {
-                                authDialog.dismiss();
-                            }
-                        } catch (Exception ignored) {
-                        }
+                        dismissActiveAuthDialog();
                     }
                 });
 
                 popupWebView.setWebViewClient(new WebViewClient() {
                     @Override
+                    public void onPageStarted(WebView wv, String url, android.graphics.Bitmap favicon) {
+                        if (url != null && !url.startsWith("about:")) {
+                            loadingOverlay.setVisibility(View.GONE);
+                            popupWebView.setVisibility(View.VISIBLE);
+                        }
+                    }
+
+                    @Override
+                    public void onPageFinished(WebView wv, String url) {
+                        if (url != null && !url.startsWith("about:")) {
+                            loadingOverlay.setVisibility(View.GONE);
+                            popupWebView.setVisibility(View.VISIBLE);
+                        }
+                    }
+
+                    @Override
                     public boolean shouldOverrideUrlLoading(WebView wv, WebResourceRequest request) {
                         Uri url = request != null ? request.getUrl() : null;
+                        if (url != null && "alidrisiscan".equalsIgnoreCase(url.getScheme())) {
+                            dispatchAuthUrlToWebView(url.toString());
+                            return true;
+                        }
                         if (url != null && !isAuthOrInternalUrl(url)) {
-                            try {
-                                if (authDialog.isShowing()) {
-                                    authDialog.dismiss();
-                                }
-                            } catch (Exception ignored) {
-                            }
+                            dismissActiveAuthDialog();
                             try {
                                 startActivity(new Intent(Intent.ACTION_VIEW, url));
                             } catch (Exception ignored) {
@@ -636,16 +834,31 @@ public class MainActivity extends BridgeActivity {
                 });
 
                 authDialog.show();
+                mainHandler.postDelayed(() -> {
+                    try {
+                        if (authDialog.isShowing()) {
+                            String currentUrl = popupWebView.getUrl();
+                            if (currentUrl == null || currentUrl.isEmpty() || currentUrl.startsWith("about:")) {
+                                dismissActiveAuthDialog();
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }, 4000);
+
                 WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
                 transport.setWebView(popupWebView);
                 resultMsg.sendToTarget();
                 return true;
             }
         });
+
+        handleAuthIntent(getIntent());
     }
 
     @Override
     public void onDestroy() {
+        dismissActiveAuthDialog();
         if (activePrintWebView != null) {
             try {
                 activePrintWebView.stopLoading();
@@ -659,7 +872,7 @@ public class MainActivity extends BridgeActivity {
 }
 `;
 fs.writeFileSync(mainActivityPath, mainActivityJava, 'utf-8');
-console.log('Configured MainActivity.java with native Android print, share, download, external links & Google Auth popups');
+console.log('Configured MainActivity.java with native Android print, share, download, safe area insets & Google Auth popups');
 
 // 5. Copy Al-Idrisi Scan icons into Android mipmap & splash slots
 const resDir = path.join(androidDir, 'app', 'src', 'main', 'res');

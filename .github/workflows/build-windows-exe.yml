@@ -60,3 +60,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist-desktop/*.exe
+
+      - name: Update rolling latest GitHub Release
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          files: dist-desktop/*.exe
+          fail_on_unmatched_files: false

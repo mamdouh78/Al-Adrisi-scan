@@ -7,10 +7,10 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
-  let pkgVersion = '1.7.3';
+  let pkgVersion = '1.7.4';
   try {
     const pkg = JSON.parse(
-      fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8')
+      fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf-8')
     ) as { version?: string };
     if (pkg.version) {
       pkgVersion = pkg.version;
@@ -76,6 +76,7 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,jpg,woff,woff2}'],
+          globIgnores: ['**/assets/aistudio/**'],
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/api\//],
           cleanupOutdatedCaches: true,
@@ -166,11 +167,23 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
+          }
+        },
+      },
+      // Strips conversation attachments in public/assets/aistudio from dist/
+      // to keep Android APK and Windows EXE small (saves ~21 MB)
+      {
+        name: 'strip-chat-attachments-from-dist',
+        apply: 'build',
+        closeBundle(): void {
+          const aiStudioDist = path.resolve(import.meta.dirname, 'dist/assets/aistudio');
+          if (fs.existsSync(aiStudioDist)) {
+            fs.rmSync(aiStudioDist, { recursive: true, force: true });
           }
         },
       },
@@ -180,7 +193,7 @@ export default defineConfig(() => {
     },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {

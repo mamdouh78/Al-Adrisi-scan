@@ -4,12 +4,12 @@ declare const __GITHUB_REPO__: string | undefined;
 export const APP_VERSION =
   typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim()
     ? __APP_VERSION__
-    : 'v1.7.3';
+    : 'v1.7.4';
 
 export const DEFAULT_GITHUB_REPO =
   typeof __GITHUB_REPO__ === 'string' && __GITHUB_REPO__.trim()
     ? __GITHUB_REPO__.trim()
-    : 'mamdouh78/Al-Idrisi-Scan';
+    : 'mamdouh78/Al-Adrisi-scan';
 
 const GITHUB_REPO_STORAGE_KEY = 'al_idrisi_github_repo_v1';
 
@@ -30,7 +30,13 @@ export function loadGithubRepo(): string {
     const saved = localStorage.getItem(GITHUB_REPO_STORAGE_KEY);
     if (saved) {
       const normalized = normalizeGithubRepoSlug(saved);
-      if (normalized) return normalized;
+      if (normalized) {
+        if (normalized.toLowerCase() === 'mamdouh78/al-idrisi-scan') {
+          localStorage.setItem(GITHUB_REPO_STORAGE_KEY, 'mamdouh78/Al-Adrisi-scan');
+          return 'mamdouh78/Al-Adrisi-scan';
+        }
+        return normalized;
+      }
     }
   } catch {
     // ignore storage errors

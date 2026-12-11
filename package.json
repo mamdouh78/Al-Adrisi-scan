@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.7.3",
+  "version": "1.7.4",
   "description": "الإدريسي سكان - ماسح ضوئي ذكي للمستندات والبطاقات الشخصية مع تنسيق A4 وتصدير PDF و Word",
   "author": "Eng. Mamdouh Idris",
   "type": "module",
@@ -55,5 +55,34 @@
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "vite-plugin-pwa": "^2.0.0"
+  },
+  "build": {
+    "appId": "com.alidrisi.scan",
+    "productName": "الإدريسي سكان",
+    "compression": "maximum",
+    "directories": {
+      "output": "dist-desktop"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "differentialPackage": false,
+      "deleteAppDataOnUninstall": false
+    }
   }
 }

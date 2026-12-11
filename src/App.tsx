@@ -77,15 +77,21 @@ import {
   testFirestoreConnection,
   upsertUserProfile,
 } from './firebase';
+import { isCapacitorNative } from './config/apiBase';
+import { consumePendingAndroidAuthUrl } from './utils/nativeBridge';
 import {
   clearGoogleSession,
   createDemoGoogleProfile,
   DRIVE_FOLDER_NAME,
   ensureDriveAppFolder,
+  extractTokensFromAuthCallbackUrl,
   formatGoogleAuthError,
   getInMemoryToken,
+  launchHostedMobileAuthIfAvailable,
   loadSyncSettings,
+  runWebMobileAuthRelay,
   saveSyncSettings,
+  signInWithGoogleCredentialTokens,
   signInWithGoogleFirebase,
   signOutGoogleSession,
   subscribeGoogleAuthState,
@@ -156,6 +162,9 @@ export default function App() {
   const [isSyncingQueue, setIsSyncingQueue] = useState(false);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [relayDeepLinkUrl, setRelayDeepLinkUrl] = useState<string | null>(null);
+  const [relayBusy, setRelayBusy] = useState(false);
+  const [relayError, setRelayError] = useState<string | null>(null);
   const appUpdater = useAppUpdaterAndInstall();
 
   // Security PIN Lock, PDF Tools Modal & Global Drag-Drop State
@@ -509,10 +518,94 @@ export default function App() {
     }
   }, [effectiveOnline, googleUser, syncSettings.autoSync, savedDocs, isSyncingQueue, syncAllQueued]);
 
+  const completeNativeAuthCallback = useCallback(
+    async (rawUrl: string) => {
+      if (!rawUrl || !rawUrl.startsWith('alidrisiscan://')) return;
+      const { idToken, accessToken, error } = extractTokensFromAuthCallbackUrl(rawUrl);
+      if (error) {
+        const msg = formatGoogleAuthError(error, lang);
+        setAuthError(msg);
+        showNotice(msg);
+        setIsSigningInGoogle(false);
+        return;
+      }
+      if (!idToken && !accessToken) {
+        setIsSigningInGoogle(false);
+        return;
+      }
+      setAuthError(null);
+      setIsSigningInGoogle(true);
+      try {
+        const profile = await signInWithGoogleCredentialTokens(idToken, accessToken);
+        let folderId: string | undefined;
+        if (getInMemoryToken()) {
+          folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, false);
+          if (auth.currentUser) {
+            await upsertUserProfile(auth.currentUser, folderId);
+          }
+        }
+        setGoogleUser(profile);
+        updateSyncSettings((prev) => ({
+          ...prev,
+          demoMode: false,
+          ...(folderId ? { driveFolderId: folderId } : {}),
+        }));
+        showNotice(
+          lang === 'ar'
+            ? `مرحباً ${profile.name} — تم تسجيل الدخول بحساب Google بنجاح`
+            : `Welcome ${profile.name} — Google Account connected`
+        );
+      } catch (err: unknown) {
+        const formatted = formatGoogleAuthError(err, lang);
+        setAuthError(formatted);
+        showNotice(formatted);
+      } finally {
+        setIsSigningInGoogle(false);
+      }
+    },
+    [lang, showNotice, updateSyncSettings]
+  );
+
+  useEffect(() => {
+    const pending = consumePendingAndroidAuthUrl();
+    if (pending) {
+      void completeNativeAuthCallback(pending);
+    }
+    const onNativeAuth = (e: Event) => {
+      const url = (e as CustomEvent<{ url?: string }>).detail?.url;
+      if (url) {
+        void completeNativeAuthCallback(url);
+      }
+    };
+    window.addEventListener('idrisi-native-auth', onNativeAuth);
+    return () => window.removeEventListener('idrisi-native-auth', onNativeAuth);
+  }, [completeNativeAuthCallback]);
+
   const handleSignInGoogle = useCallback(async () => {
     setAuthError(null);
     setIsSigningInGoogle(true);
     try {
+      if (isCapacitorNative()) {
+        const relayLaunched = await launchHostedMobileAuthIfAvailable();
+        if (relayLaunched) {
+          const onResume = () => {
+            if (document.visibilityState === 'visible') {
+              document.removeEventListener('visibilitychange', onResume);
+              setTimeout(() => {
+                const pending = consumePendingAndroidAuthUrl();
+                if (pending) {
+                  void completeNativeAuthCallback(pending);
+                } else {
+                  setIsSigningInGoogle(false);
+                }
+              }, 1200);
+            }
+          };
+          document.addEventListener('visibilitychange', onResume);
+          return;
+        }
+      }
+
       const profile = await signInWithGoogleFirebase();
       let folderId: string | undefined;
       if (getInMemoryToken()) {
@@ -537,9 +630,13 @@ export default function App() {
       setAuthError(formatted);
       showNotice(formatted);
     } finally {
-      setIsSigningInGoogle(false);
+      if (!isCapacitorNative()) {
+        setIsSigningInGoogle(false);
+      } else {
+        setTimeout(() => setIsSigningInGoogle(false), 450);
+      }
     }
-  }, [lang, showNotice, updateSyncSettings]);
+  }, [completeNativeAuthCallback, lang, showNotice, updateSyncSettings]);
 
   const handleStartDemoSync = useCallback(async () => {
     setAuthError(null);
@@ -2196,6 +2293,77 @@ export default function App() {
   const backCardPage = pages.find((p) => p.id === cardConfig.backPageId) ?? null;
   const cardScale = cardConfig.scalePercent / 100;
 
+  const isMobileAuthRelay =
+    typeof window !== 'undefined' &&
+    !isCapacitorNative() &&
+    new URLSearchParams(window.location.search).get('mobile_auth') === '1';
+
+  if (isMobileAuthRelay) {
+    const returnScheme =
+      new URLSearchParams(window.location.search).get('return_scheme') || 'alidrisiscan';
+    return (
+      <div className="min-h-screen bg-[#0B253C] text-white flex items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-3xl bg-white text-slate-900 p-6 shadow-xl space-y-4 text-center">
+          <div className="mx-auto flex justify-center">
+            <BrandLogo lang={lang} variant="compact" />
+          </div>
+          <h1 className="text-lg font-display font-extrabold text-slate-900">
+            {isRtl ? 'تسجيل الدخول لتطبيق الإدريسي سكان' : 'Sign in for Al-Idrisi Scan App'}
+          </h1>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            {isRtl
+              ? 'أكمل تسجيل الدخول بحساب Google ثم سيتم إعادتك تلقائياً إلى تطبيق أندرويد.'
+              : 'Complete Google Sign-In below and you will return automatically to the Android app.'}
+          </p>
+
+          {relayError && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs">
+              {relayError}
+            </div>
+          )}
+
+          {relayDeepLinkUrl ? (
+            <a
+              href={relayDeepLinkUrl}
+              className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-sm font-bold flex items-center justify-center gap-2"
+            >
+              <span>{isRtl ? 'العودة الآن إلى الإدريسي سكان' : 'Return to Al-Idrisi Scan'}</span>
+            </a>
+          ) : (
+            <button
+              type="button"
+              disabled={relayBusy}
+              onClick={async () => {
+                setRelayError(null);
+                setRelayBusy(true);
+                try {
+                  const callbackUrl = await runWebMobileAuthRelay(returnScheme);
+                  setRelayDeepLinkUrl(callbackUrl);
+                  window.location.href = callbackUrl;
+                } catch (err: unknown) {
+                  setRelayError(formatGoogleAuthError(err, lang));
+                } finally {
+                  setRelayBusy(false);
+                }
+              }}
+              className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-600 disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <span>
+                {relayBusy
+                  ? isRtl
+                    ? 'جاري الاتصال بـ Google...'
+                    : 'Connecting to Google...'
+                  : isRtl
+                    ? 'متابعة تسجيل الدخول بحساب Google'
+                    : 'Continue with Google'}
+              </span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       onDragOver={(e) => {
@@ -2530,6 +2698,7 @@ export default function App() {
             onStartDemoSync={handleStartDemoSync}
             onSignInGoogle={handleSignInGoogle}
             isSigningInGoogle={isSigningInGoogle}
+            authError={authError}
             onOpenCapture={() => handleStartNewScanBatch('single')}
             onOpenQrScanner={() => {
               setCaptureMode('qr');

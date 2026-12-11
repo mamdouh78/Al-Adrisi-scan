@@ -7,6 +7,7 @@ import {
   CloudUpload,
   Copy,
   Download,
+  ExternalLink,
   FileDown,
   FileSpreadsheet,
   FileText,
@@ -18,6 +19,8 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import { FIREBASE_AUTHORIZED_DOMAINS_URL } from '../utils/googleDriveSync';
+import { openExternalUrl } from '../utils/nativeBridge';
 import {
   CompressionLevel,
   GoogleUserProfile,
@@ -290,9 +293,65 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
           )}
 
           {authError && (
-            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-              <span>{authError}</span>
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs space-y-2">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{authError}</span>
+              </div>
+              {(/authorized\s*domains|unauthorized/i.test(authError) ||
+                authError.includes('نطاق الموقع')) && (
+                <div className="pt-2 border-t border-amber-200/80 space-y-2">
+                  <p className="text-[11px] text-amber-900 leading-relaxed">
+                    {lang === 'ar'
+                      ? 'للسماح بتسجيل الدخول من داخل التطبيق: انسخ النطاق التالي وأضفه في Authentication ← Settings ← Authorized domains داخل Firebase:'
+                      : 'To allow sign-in from the app: copy this domain and add it under Authentication → Settings → Authorized domains in Firebase:'}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <code
+                      dir="ltr"
+                      className="px-2 py-1 rounded-lg bg-white border border-amber-300 text-[11px] font-mono-num text-slate-800"
+                    >
+                      {(typeof window !== 'undefined' && window.location?.hostname) || 'localhost'}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const host =
+                          (typeof window !== 'undefined' && window.location?.hostname) || 'localhost';
+                        void navigator.clipboard?.writeText(host);
+                        setCopiedOrigin(true);
+                        setTimeout(() => setCopiedOrigin(false), 1800);
+                      }}
+                      className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      {copiedOrigin ? (
+                        <Check className="w-3.5 h-3.5 text-teal-700" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {copiedOrigin
+                          ? lang === 'ar'
+                            ? 'تم النسخ'
+                            : 'Copied'
+                          : lang === 'ar'
+                            ? 'نسخ النطاق'
+                            : 'Copy Domain'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openExternalUrl(FIREBASE_AUTHORIZED_DOMAINS_URL)}
+                      className="min-h-[32px] px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>
+                        {lang === 'ar' ? 'فتح إعدادات Firebase' : 'Open Firebase Settings'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

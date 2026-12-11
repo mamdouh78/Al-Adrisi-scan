@@ -12,6 +12,8 @@ export interface AlIdrisiAndroidBridge {
     mimeType: string
   ) => string;
   openExternalUrl?: (url: string) => boolean;
+  closeAuthPopup?: () => void;
+  consumePendingAuthUrl?: () => string;
 }
 
 declare global {
@@ -27,6 +29,29 @@ export function getAndroidBridge(): AlIdrisiAndroidBridge | null {
 
 export function hasAndroidNativeBridge(): boolean {
   return Boolean(getAndroidBridge());
+}
+
+export function closeAndroidAuthPopup(): void {
+  const bridge = getAndroidBridge();
+  if (bridge && typeof bridge.closeAuthPopup === 'function') {
+    try {
+      bridge.closeAuthPopup();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function consumePendingAndroidAuthUrl(): string {
+  const bridge = getAndroidBridge();
+  if (bridge && typeof bridge.consumePendingAuthUrl === 'function') {
+    try {
+      return String(bridge.consumePendingAuthUrl() || '').trim();
+    } catch {
+      return '';
+    }
+  }
+  return '';
 }
 
 export async function blobToBase64(blob: Blob): Promise<string> {

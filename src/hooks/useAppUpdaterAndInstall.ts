@@ -109,6 +109,125 @@ async function queryGithubUpdates(
   preferApk: boolean,
   preferExe: boolean
 ): Promise<GithubUpdateResult> {
+  const fetchForRepo = async (targetRepo: string): Promise<GithubUpdateResult> => {
+    let releaseVersion: string | null = null;
+    let releaseDownloadUrl: string | null = null;
+    let releasePageUrl: string | null = null;
+    let rollingAssetUrl: string | null = null;
+    let rollingReleaseVersion: string | null = null;
+
+    const pickAssetFromPayload = (data: GithubReleasePayload): string | null => {
+      if (!Array.isArray(data?.assets)) return null;
+      if (preferApk) {
+        const arm64Apk = data.assets.find((a) => a.name?.toLowerCase().includes('arm64'));
+        const releaseApk = data.assets.find((a) =>
+          a.name?.toLowerCase().endsWith('-release.apk')
+        );
+        const latestApk = data.assets.find((a) => a.name?.toLowerCase().includes('latest'));
+        const anyApk = data.assets.find((a) => a.name?.toLowerCase().endsWith('.apk'));
+        return (
+          arm64Apk?.browser_download_url ||
+          releaseApk?.browser_download_url ||
+          latestApk?.browser_download_url ||
+          anyApk?.browser_download_url ||
+          null
+        );
+      }
+      if (preferExe) {
+        const exeAsset = data.assets.find((a) => a.name?.toLowerCase().endsWith('.exe'));
+        return exeAsset?.browser_download_url || null;
+      }
+      return null;
+    };
+
+    const extractVersionFromString = (raw?: string): string | null => {
+      if (!raw) return null;
+      const match = raw.match(/v?(\d+\.\d+\.\d+)/i);
+      return match ? `v${match[1]}` : null;
+    };
+
+    const releasePromise = fetchWithTimeout(
+      `https://api.github.com/repos/${targetRepo}/releases/latest`,
+      6500
+    )
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json()) as GithubReleasePayload;
+        releaseVersion =
+          extractVersionFromString(data?.tag_name) || extractVersionFromString(data?.name);
+        if (data?.html_url) {
+          releasePageUrl = data.html_url;
+        }
+        releaseDownloadUrl = pickAssetFromPayload(data);
+      })
+      .catch(() => {});
+
+    const rollingPromise = fetchWithTimeout(
+      `https://api.github.com/repos/${targetRepo}/releases/tags/latest`,
+      6500
+    )
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json()) as GithubReleasePayload;
+        rollingReleaseVersion =
+          extractVersionFromString(data?.name) || extractVersionFromString(data?.tag_name);
+        rollingAssetUrl = pickAssetFromPayload(data) || data?.html_url || null;
+      })
+      .catch(() => {});
+
+    let branchVersion: string | null = null;
+    const branchPromise = (async () => {
+      for (const branch of ['main', 'master']) {
+        try {
+          const res = await fetchWithTimeout(
+            `https://raw.githubusercontent.com/${targetRepo}/${branch}/package.json?_v=${Date.now()}`,
+            5500
+          );
+          if (!res.ok) continue;
+          const pkg = (await res.json()) as { version?: string };
+          if (pkg?.version) {
+            const clean = String(pkg.version).trim().replace(/^v/i, '');
+            branchVersion = `v${clean}`;
+            return;
+          }
+        } catch {
+          // try next branch
+        }
+      }
+    })();
+
+    await Promise.all([releasePromise, rollingPromise, branchPromise]);
+
+    let bestVersion: string | null = releaseVersion;
+    let bestUrl: string | null = releaseDownloadUrl || releasePageUrl;
+
+    if (rollingReleaseVersion && (!bestVersion || isNewerVersion(rollingReleaseVersion, bestVersion))) {
+      bestVersion = rollingReleaseVersion;
+      if (rollingAssetUrl) {
+        bestUrl = rollingAssetUrl;
+      }
+    }
+
+    if (branchVersion && (!bestVersion || isNewerVersion(branchVersion, bestVersion))) {
+      bestVersion = branchVersion;
+      if (rollingAssetUrl && (!rollingReleaseVersion || !isNewerVersion(branchVersion, rollingReleaseVersion))) {
+        bestUrl = rollingAssetUrl;
+      } else if (!releaseVersion || isNewerVersion(branchVersion, releaseVersion)) {
+        bestUrl = rollingAssetUrl || `https://github.com/${targetRepo}/releases`;
+      }
+    }
+
+    if (!bestUrl && bestVersion) {
+      bestUrl = rollingAssetUrl || `https://github.com/${targetRepo}/releases`;
+    }
+
+    return {
+      repo: targetRepo,
+      version: bestVersion,
+      downloadUrl: bestUrl,
+    };
+  };
+
   let repo = normalizeGithubRepoSlug(repoInput);
   if (!repo) {
     repo = await discoverGithubRepoForOwner();
@@ -117,114 +236,16 @@ async function queryGithubUpdates(
     return { repo: '', version: null, downloadUrl: null };
   }
 
-  let releaseVersion: string | null = null;
-  let releaseDownloadUrl: string | null = null;
-  let releasePageUrl: string | null = null;
-  let rollingAssetUrl: string | null = null;
-  let rollingReleaseVersion: string | null = null;
-
-  const pickAssetFromPayload = (data: GithubReleasePayload): string | null => {
-    if (!Array.isArray(data?.assets)) return null;
-    if (preferApk) {
-      const releaseApk = data.assets.find((a) =>
-        a.name?.toLowerCase().endsWith('-release.apk')
-      );
-      const anyApk = data.assets.find((a) => a.name?.toLowerCase().endsWith('.apk'));
-      return releaseApk?.browser_download_url || anyApk?.browser_download_url || null;
-    }
-    if (preferExe) {
-      const exeAsset = data.assets.find((a) => a.name?.toLowerCase().endsWith('.exe'));
-      return exeAsset?.browser_download_url || null;
-    }
-    return null;
-  };
-
-  const extractVersionFromString = (raw?: string): string | null => {
-    if (!raw) return null;
-    const match = raw.match(/v?(\d+\.\d+\.\d+)/i);
-    return match ? `v${match[1]}` : null;
-  };
-
-  const releasePromise = fetchWithTimeout(
-    `https://api.github.com/repos/${repo}/releases/latest`,
-    6500
-  )
-    .then(async (res) => {
-      if (!res.ok) return;
-      const data = (await res.json()) as GithubReleasePayload;
-      releaseVersion =
-        extractVersionFromString(data?.tag_name) || extractVersionFromString(data?.name);
-      if (data?.html_url) {
-        releasePageUrl = data.html_url;
-      }
-      releaseDownloadUrl = pickAssetFromPayload(data);
-    })
-    .catch(() => {});
-
-  const rollingPromise = fetchWithTimeout(
-    `https://api.github.com/repos/${repo}/releases/tags/latest`,
-    6500
-  )
-    .then(async (res) => {
-      if (!res.ok) return;
-      const data = (await res.json()) as GithubReleasePayload;
-      rollingReleaseVersion =
-        extractVersionFromString(data?.name) || extractVersionFromString(data?.tag_name);
-      rollingAssetUrl = pickAssetFromPayload(data) || data?.html_url || null;
-    })
-    .catch(() => {});
-
-  let branchVersion: string | null = null;
-  const branchPromise = (async () => {
-    for (const branch of ['main', 'master']) {
-      try {
-        const res = await fetchWithTimeout(
-          `https://raw.githubusercontent.com/${repo}/${branch}/package.json?_v=${Date.now()}`,
-          5500
-        );
-        if (!res.ok) continue;
-        const pkg = (await res.json()) as { version?: string };
-        if (pkg?.version) {
-          const clean = String(pkg.version).trim().replace(/^v/i, '');
-          branchVersion = `v${clean}`;
-          return;
-        }
-      } catch {
-        // try next branch
-      }
-    }
-  })();
-
-  await Promise.all([releasePromise, rollingPromise, branchPromise]);
-
-  let bestVersion: string | null = releaseVersion;
-  let bestUrl: string | null = releaseDownloadUrl || releasePageUrl;
-
-  if (rollingReleaseVersion && (!bestVersion || isNewerVersion(rollingReleaseVersion, bestVersion))) {
-    bestVersion = rollingReleaseVersion;
-    if (rollingAssetUrl) {
-      bestUrl = rollingAssetUrl;
-    }
+  const initialResult = await fetchForRepo(repo);
+  if (initialResult.version) {
+    return initialResult;
   }
 
-  if (branchVersion && (!bestVersion || isNewerVersion(branchVersion, bestVersion))) {
-    bestVersion = branchVersion;
-    if (rollingAssetUrl && (!rollingReleaseVersion || !isNewerVersion(branchVersion, rollingReleaseVersion))) {
-      bestUrl = rollingAssetUrl;
-    } else if (!releaseVersion || isNewerVersion(branchVersion, releaseVersion)) {
-      bestUrl = rollingAssetUrl || `https://github.com/${repo}/releases`;
-    }
+  const discovered = await discoverGithubRepoForOwner();
+  if (discovered && discovered.toLowerCase() !== repo.toLowerCase()) {
+    return fetchForRepo(discovered);
   }
-
-  if (!bestUrl && bestVersion) {
-    bestUrl = rollingAssetUrl || `https://github.com/${repo}/releases`;
-  }
-
-  return {
-    repo,
-    version: bestVersion,
-    downloadUrl: bestUrl,
-  };
+  return initialResult;
 }
 
 export function useAppUpdaterAndInstall() {

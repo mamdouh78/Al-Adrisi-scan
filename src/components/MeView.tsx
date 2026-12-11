@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   CheckSquare,
   ChevronLeft,
@@ -7,6 +8,7 @@ import {
   Cloud,
   CloudUpload,
   Coins,
+  Copy,
   CreditCard,
   Download,
   ExternalLink,
@@ -26,6 +28,7 @@ import {
   ThumbsUp,
   User,
 } from 'lucide-react';
+import { FIREBASE_AUTHORIZED_DOMAINS_URL } from '../utils/googleDriveSync';
 import type { UpdateCheckState } from '../hooks/useAppUpdaterAndInstall';
 import rafiqIconUrl from '../assets/images/rafiq_quran_icon_1796767379946.jpg';
 import {
@@ -78,6 +81,7 @@ interface MeViewProps {
   onStartDemoSync: () => Promise<void>;
   onSignInGoogle: () => Promise<void>;
   isSigningInGoogle?: boolean;
+  authError?: string | null;
   onOpenCapture: () => void;
   onOpenQrScanner: () => void;
   onOpenCardA4: () => void;
@@ -120,6 +124,7 @@ export const MeView: React.FC<MeViewProps> = ({
   onStartDemoSync,
   onSignInGoogle,
   isSigningInGoogle = false,
+  authError = null,
   onOpenCapture,
   onOpenQrScanner,
   onOpenCardA4,
@@ -145,6 +150,7 @@ export const MeView: React.FC<MeViewProps> = ({
   const [apiBaseDraft, setApiBaseDraft] = useState(() => loadApiBaseUrl());
   const [apiBaseSaved, setApiBaseSaved] = useState(false);
   const [showIOSInstallGuide, setShowIOSInstallGuide] = useState(false);
+  const [copiedAuthHost, setCopiedAuthHost] = useState(false);
 
   const updatesSectionRef = useRef<HTMLDivElement | null>(null);
   const aboutSectionRef = useRef<HTMLDivElement | null>(null);
@@ -383,6 +389,62 @@ export const MeView: React.FC<MeViewProps> = ({
             >
               {isRtl ? 'تفعيل المزامنة التجريبية (Demo Sync)' : 'Enable Demo Sync Mode'}
             </button>
+          </div>
+        )}
+
+        {!user && authError && (
+          <div className="relative mt-3 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs space-y-2">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <span className="leading-relaxed">{authError}</span>
+            </div>
+            {(/authorized\s*domains|unauthorized/i.test(authError) ||
+              authError.includes('نطاق الموقع')) && (
+              <div className="pt-1.5 border-t border-amber-200 flex flex-wrap items-center gap-1.5">
+                <code
+                  dir="ltr"
+                  className="px-2 py-1 rounded-lg bg-white border border-amber-300 text-[11px] font-mono-num text-slate-800"
+                >
+                  {(typeof window !== 'undefined' && window.location?.hostname) || 'localhost'}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const host =
+                      (typeof window !== 'undefined' && window.location?.hostname) || 'localhost';
+                    void navigator.clipboard?.writeText(host);
+                    setCopiedAuthHost(true);
+                    setTimeout(() => setCopiedAuthHost(false), 1800);
+                  }}
+                  className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  {copiedAuthHost ? (
+                    <Check className="w-3.5 h-3.5 text-teal-700" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {copiedAuthHost
+                      ? isRtl
+                        ? 'تم النسخ'
+                        : 'Copied'
+                      : isRtl
+                        ? 'نسخ النطاق'
+                        : 'Copy'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openExternalUrl(FIREBASE_AUTHORIZED_DOMAINS_URL)}
+                  className="min-h-[32px] px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>
+                    {isRtl ? 'فتح إعدادات Firebase' : 'Firebase Settings'}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -692,13 +754,20 @@ export const MeView: React.FC<MeViewProps> = ({
                 {isRtl ? 'التحديثات وتثبيت التطبيق' : 'App Updates & Installation'}
               </h3>
               <p className="text-xs text-slate-500 font-mono-num">
-                {isRtl ? `الإصدار المثبت: ${currentVersion}` : `Installed: ${currentVersion}`}
+                {isRtl
+                  ? `المثبت: ${currentVersion} · المتاح: ${latestVersion}`
+                  : `Installed: ${currentVersion} · Latest: ${latestVersion}`}
                 {offlineReady
                   ? isRtl
                     ? ' · جاهز دون اتصال'
                     : ' · Offline Cached'
                   : ''}
               </p>
+              {githubRepo && (
+                <p className="text-[11px] text-slate-400 font-mono-num" dir="ltr">
+                  GitHub: {githubRepo}
+                </p>
+              )}
             </div>
           </div>
           {lastCheckedAt && (
@@ -805,6 +874,21 @@ export const MeView: React.FC<MeViewProps> = ({
                   : 'Force Refresh'}
             </span>
           </button>
+
+          {githubRepo && (
+            <button
+              type="button"
+              onClick={() =>
+                openExternalUrl(
+                  remoteReleaseUrl || `https://github.com/${githubRepo}/releases/tag/latest`
+                )
+              }
+              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>{isRtl ? 'صفحة الإصدارات' : 'Releases'}</span>
+            </button>
+          )}
 
           {!isInstalled && isInstallable && (
             <button

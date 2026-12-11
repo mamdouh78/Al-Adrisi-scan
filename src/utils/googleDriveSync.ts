@@ -1,6 +1,7 @@
 import {
   GoogleAuthProvider,
   onAuthStateChanged,
+  signInWithCredential,
   signInWithPopup,
   User,
 } from 'firebase/auth';
@@ -10,6 +11,8 @@ import {
   googleProvider,
   upsertUserProfile,
 } from '../firebase';
+import { isCapacitorNative, loadApiBaseUrl } from '../config/apiBase';
+import { closeAndroidAuthPopup, openExternalUrl } from './nativeBridge';
 import { GoogleUserProfile, SavedDocumentRecord, SyncSettings } from '../types';
 
 export const DRIVE_FOLDER_NAME = 'الإدريسي سكان';
@@ -217,9 +220,13 @@ export function formatGoogleAuthError(err: unknown, lang: 'ar' | 'en'): string {
       : 'The Google sign-in popup was closed before completing authorization.';
   }
   if (lower.includes('auth/unauthorized-domain')) {
+    const host =
+      typeof window !== 'undefined' && window.location?.hostname
+        ? window.location.hostname
+        : 'localhost';
     return lang === 'ar'
-      ? 'نطاق الموقع الحالي غير مضاف في Authorized domains بإعدادات Firebase Authentication.'
-      : 'The current domain is not authorized in Firebase Authentication settings.';
+      ? `نطاق الموقع الحالي (${host}) غير مضاف في Authorized domains بإعدادات Firebase Authentication.`
+      : `The current domain (${host}) is not authorized in Firebase Authentication settings.`;
   }
   if (lower.includes('auth/network-request-failed')) {
     return lang === 'ar'
@@ -259,19 +266,126 @@ export function formatGoogleAuthError(err: unknown, lang: 'ar' | 'en'): string {
   return raw || (lang === 'ar' ? 'تعذّر تسجيل الدخول بحساب Google.' : 'Google Sign-In failed.');
 }
 
+const HOSTED_PRE_RELAY_ORIGIN =
+  'https://ais-pre-batdjc6dtnkubt7mf5i2rw-494460876176.europe-west2.run.app';
+
+export const FIREBASE_AUTHORIZED_DOMAINS_URL =
+  'https://console.firebase.google.com/project/pioneering-mechanic-b7jcg/authentication/settings';
+
+async function probeHostedRelayOrigin(origin: string): Promise<boolean> {
+  const clean = origin.trim().replace(/\/+$/, '');
+  if (!clean.startsWith('https://')) return false;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 1800);
+  try {
+    const res = await fetch(`${clean}/api/health?_t=${Date.now()}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) return false;
+    const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+    return Boolean(data?.ok);
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function resolveReachableHostedAuthOrigin(): Promise<string | null> {
+  const candidates = Array.from(
+    new Set([loadApiBaseUrl(), HOSTED_PRE_RELAY_ORIGIN].filter(Boolean))
+  );
+  for (const origin of candidates) {
+    if (await probeHostedRelayOrigin(origin)) {
+      return origin.replace(/\/+$/, '');
+    }
+  }
+  return null;
+}
+
+export async function signInWithGoogleCredentialTokens(
+  idToken?: string | null,
+  accessToken?: string | null
+): Promise<GoogleUserProfile> {
+  const cleanId = idToken?.trim() || null;
+  const cleanAccess = accessToken?.trim() || null;
+  if (!cleanId && !cleanAccess) {
+    throw new Error('MISSING_OAUTH_CREDENTIALS');
+  }
+  const cred = GoogleAuthProvider.credential(cleanId, cleanAccess);
+  const result = await signInWithCredential(auth, cred);
+  memoryAccessToken = cleanAccess;
+  await upsertUserProfile(result.user);
+  return mapFirebaseUserToProfile(result.user);
+}
+
+export function extractTokensFromAuthCallbackUrl(rawUrl: string): {
+  idToken: string | null;
+  accessToken: string | null;
+  error: string | null;
+} {
+  try {
+    const hashIdx = rawUrl.indexOf('#');
+    const queryIdx = rawUrl.indexOf('?');
+    const fragment = hashIdx >= 0 ? rawUrl.slice(hashIdx + 1) : '';
+    const search =
+      queryIdx >= 0
+        ? rawUrl.slice(queryIdx + 1, hashIdx >= 0 && hashIdx > queryIdx ? hashIdx : undefined)
+        : '';
+    const params = new URLSearchParams(fragment || search);
+    return {
+      idToken: params.get('id_token'),
+      accessToken: params.get('access_token'),
+      error: params.get('error'),
+    };
+  } catch {
+    return { idToken: null, accessToken: null, error: null };
+  }
+}
+
 /**
  * Primary 1-Click Google Sign-In via Firebase Auth Popup:
  * Opens official Google account chooser & consent screen (including Drive permission),
  * stores OAuth access token strictly in memory, and saves profile to Firestore under user UID.
  */
 export async function signInWithGoogleFirebase(): Promise<GoogleUserProfile> {
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    memoryAccessToken = credential?.accessToken ?? null;
+
+    await upsertUserProfile(result.user);
+
+    return mapFirebaseUserToProfile(result.user);
+  } finally {
+    closeAndroidAuthPopup();
+  }
+}
+
+/**
+ * On Android APK: if an authorized hosted origin (e.g. Cloud Run Shared App URL or user's server)
+ * is reachable, opens Chrome to complete Google sign-in on that authorized domain and returns tokens
+ * via `alidrisiscan://auth-callback#id_token=...&access_token=...`.
+ */
+export async function launchHostedMobileAuthIfAvailable(): Promise<boolean> {
+  if (!isCapacitorNative()) return false;
+  const hostedOrigin = await resolveReachableHostedAuthOrigin();
+  if (!hostedOrigin) return false;
+  const authRelayUrl = `${hostedOrigin}/?mobile_auth=1&return_scheme=alidrisiscan`;
+  return openExternalUrl(authRelayUrl);
+}
+
+export async function runWebMobileAuthRelay(returnScheme = 'alidrisiscan'): Promise<string> {
   const result = await signInWithPopup(auth, googleProvider);
   const credential = GoogleAuthProvider.credentialFromResult(result);
-  memoryAccessToken = credential?.accessToken ?? null;
-
-  await upsertUserProfile(result.user);
-
-  return mapFirebaseUserToProfile(result.user);
+  const params = new URLSearchParams();
+  if (credential?.idToken) params.set('id_token', credential.idToken);
+  if (credential?.accessToken) params.set('access_token', credential.accessToken);
+  if (!params.toString()) {
+    throw new Error('MISSING_OAUTH_CREDENTIALS');
+  }
+  return `${returnScheme}://auth-callback#${params.toString()}`;
 }
 
 /**
