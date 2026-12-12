@@ -32,23 +32,15 @@ if (fs.existsSync(appBuildGradlePath)) {
     .replace(/versionCode\s+\d+/, `versionCode ${versionCode}`)
     .replace(/versionName\s+"[^"]+"/, `versionName "${rawVersion}"`);
 
-  if (!gradle.includes('splits {')) {
-    const splitsBlock = `
-    splits {
-        abi {
-            enable true
-            reset()
-            include 'armeabi-v7a', 'arm64-v8a', 'x86_64'
-            universalApk true
-        }
-    }
+  if (!gradle.includes('packagingOptions {')) {
+    const packagingBlock = `
     packagingOptions {
         exclude 'META-INF/DEPENDENCIES'
         exclude 'META-INF/LICENSE*'
         exclude 'META-INF/NOTICE*'
     }
 `;
-    gradle = gradle.replace(/defaultConfig\s*\{/, `${splitsBlock}\n    defaultConfig {`);
+    gradle = gradle.replace(/defaultConfig\s*\{/, `${packagingBlock}\n    defaultConfig {`);
   }
 
   if (!gradle.includes('ANDROID_KEYSTORE_PATH')) {

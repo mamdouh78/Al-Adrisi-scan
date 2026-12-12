@@ -176,38 +176,19 @@ jobs:
             ./gradlew assembleRelease --max-workers=2 --no-daemon
           fi
 
-      - name: Package output APK artifacts
+      - name: Package single unified APK artifact
         run: |
           APP_VER=$(node -p "require('./package.json').version")
           echo "APP_VER=${APP_VER}" >> $GITHUB_ENV
           mkdir -p dist-apk
 
-          # 1. Package universal APK (runs on all Android hardware)
-          if [ -f "android/app/build/outputs/apk/debug/app-universal-debug.apk" ]; then
-            cp android/app/build/outputs/apk/debug/app-universal-debug.apk "dist-apk/al-idrisi-scan-v${APP_VER}-universal.apk"
-            cp android/app/build/outputs/apk/debug/app-universal-debug.apk "dist-apk/al-idrisi-scan-latest-debug.apk"
+          # Copy release APK if available, otherwise debug APK
+          if [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk "dist-apk/iscan-v${APP_VER}.apk"
+            cp android/app/build/outputs/apk/release/app-release.apk "dist-apk/iscan.apk"
           elif [ -f "android/app/build/outputs/apk/debug/app-debug.apk" ]; then
-            cp android/app/build/outputs/apk/debug/app-debug.apk "dist-apk/al-idrisi-scan-v${APP_VER}-universal.apk"
-            cp android/app/build/outputs/apk/debug/app-debug.apk "dist-apk/al-idrisi-scan-latest-debug.apk"
-          fi
-
-          # 2. Package ultra-lightweight arm64 APK (for modern phones, ~50% smaller)
-          if [ -f "android/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk" ]; then
-            cp android/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk "dist-apk/al-idrisi-scan-v${APP_VER}-arm64.apk"
-            cp android/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk "dist-apk/al-idrisi-scan-latest-arm64.apk"
-          fi
-
-          # 3. Optional Release builds if signed
-          if [ -f "android/app/build/outputs/apk/release/app-universal-release.apk" ]; then
-            cp android/app/build/outputs/apk/release/app-universal-release.apk "dist-apk/al-idrisi-scan-v${APP_VER}-release.apk"
-            cp android/app/build/outputs/apk/release/app-universal-release.apk "dist-apk/al-idrisi-scan-latest-release.apk"
-          elif [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
-            cp android/app/build/outputs/apk/release/app-release.apk "dist-apk/al-idrisi-scan-v${APP_VER}-release.apk"
-            cp android/app/build/outputs/apk/release/app-release.apk "dist-apk/al-idrisi-scan-latest-release.apk"
-          fi
-          if [ -f "android/app/build/outputs/apk/release/app-arm64-v8a-release.apk" ]; then
-            cp android/app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist-apk/al-idrisi-scan-v${APP_VER}-arm64-release.apk"
-            cp android/app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist-apk/al-idrisi-scan-latest-arm64-release.apk"
+            cp android/app/build/outputs/apk/debug/app-debug.apk "dist-apk/iscan-v${APP_VER}.apk"
+            cp android/app/build/outputs/apk/debug/app-debug.apk "dist-apk/iscan.apk"
           fi
 
           ls -lh dist-apk/
@@ -215,7 +196,7 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: al-idrisi-scan-apk
+          name: iscan-apk
           path: dist-apk/*.apk
           retention-days: 30
 
@@ -230,15 +211,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: "Al-Idrisi Scan v${{ env.APP_VER }}"
+          name: "iSCAN v${{ env.APP_VER }}"
           body: "Latest automated Android APK build (v${{ env.APP_VER }}) from main branch."
           prerelease: false
           make_latest: true
           files: |
-            dist-apk/al-idrisi-scan-latest-debug.apk
-            dist-apk/al-idrisi-scan-latest-arm64.apk
-            dist-apk/al-idrisi-scan-v*-universal.apk
-            dist-apk/al-idrisi-scan-v*-arm64.apk
-            dist-apk/al-idrisi-scan-latest-release.apk
-            dist-apk/al-idrisi-scan-v*-release.apk
+            dist-apk/iscan.apk
           fail_on_unmatched_files: false
