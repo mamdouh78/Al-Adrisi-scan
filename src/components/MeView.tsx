@@ -418,12 +418,31 @@ export const MeView: React.FC<MeViewProps> = ({
           </div>
         )}
 
-        {!user && authError && (
+        {authError && (
           <div className="relative mt-3 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs space-y-2">
             <div className="flex items-start gap-2">
               <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
               <span className="leading-relaxed">{authError}</span>
             </div>
+            {(authError.includes('منبثقة') || /popup/i.test(authError)) &&
+              typeof window !== 'undefined' &&
+              window.self !== window.top && (
+                <div className="pt-1.5 border-t border-amber-200 flex flex-wrap items-center gap-1.5">
+                  <a
+                    href={window.location.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[32px] px-2.5 py-1 rounded-lg bg-teal-700 hover:bg-teal-600 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>
+                      {isRtl
+                        ? 'فتح التطبيق في نافذة مستقلة لتسجيل الدخول'
+                        : 'Open in New Tab to Sign In'}
+                    </span>
+                  </a>
+                </div>
+              )}
             {(authError.includes('403') || /access_denied/i.test(authError)) && (
               <div className="pt-1.5 border-t border-amber-200 flex flex-wrap items-center gap-1.5">
                 <button

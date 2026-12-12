@@ -303,6 +303,25 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                 <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                 <span className="leading-relaxed">{authError}</span>
               </div>
+              {(authError.includes('منبثقة') || /popup/i.test(authError)) &&
+                typeof window !== 'undefined' &&
+                window.self !== window.top && (
+                  <div className="pt-2 border-t border-amber-200/80">
+                    <a
+                      href={window.location.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[34px] px-3 py-1 rounded-lg bg-teal-700 hover:bg-teal-600 text-white text-[11px] font-bold inline-flex items-center gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>
+                        {lang === 'ar'
+                          ? 'فتح التطبيق في نافذة مستقلة لتسجيل الدخول'
+                          : 'Open in New Tab to Sign In'}
+                      </span>
+                    </a>
+                  </div>
+                )}
               {(authError.includes('403') || /access_denied/i.test(authError)) && (
                 <div className="pt-2 border-t border-amber-200/80 space-y-2">
                   <p className="text-[11px] text-amber-900 leading-relaxed">

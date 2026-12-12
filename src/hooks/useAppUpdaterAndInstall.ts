@@ -127,23 +127,40 @@ async function queryGithubUpdates(
     const pickAssetFromPayload = (data: GithubReleasePayload): string | null => {
       if (!Array.isArray(data?.assets)) return null;
       if (preferApk) {
-        const arm64Apk = data.assets.find((a) => a.name?.toLowerCase().includes('arm64'));
+        const exactLatestApk = data.assets.find(
+          (a) => a.name?.toLowerCase() === 'iscan-latest.apk'
+        );
+        const latestApk = data.assets.find(
+          (a) => a.name?.toLowerCase().includes('latest') && a.name?.toLowerCase().endsWith('.apk')
+        );
         const releaseApk = data.assets.find((a) =>
           a.name?.toLowerCase().endsWith('-release.apk')
         );
-        const latestApk = data.assets.find((a) => a.name?.toLowerCase().includes('latest'));
+        const arm64Apk = data.assets.find((a) => a.name?.toLowerCase().includes('arm64'));
         const anyApk = data.assets.find((a) => a.name?.toLowerCase().endsWith('.apk'));
         return (
-          arm64Apk?.browser_download_url ||
-          releaseApk?.browser_download_url ||
+          exactLatestApk?.browser_download_url ||
           latestApk?.browser_download_url ||
+          releaseApk?.browser_download_url ||
+          arm64Apk?.browser_download_url ||
           anyApk?.browser_download_url ||
           null
         );
       }
       if (preferExe) {
+        const exactLatestExe = data.assets.find(
+          (a) => a.name?.toLowerCase() === 'iscan-setup-latest.exe'
+        );
+        const latestExe = data.assets.find(
+          (a) => a.name?.toLowerCase().includes('latest') && a.name?.toLowerCase().endsWith('.exe')
+        );
         const exeAsset = data.assets.find((a) => a.name?.toLowerCase().endsWith('.exe'));
-        return exeAsset?.browser_download_url || null;
+        return (
+          exactLatestExe?.browser_download_url ||
+          latestExe?.browser_download_url ||
+          exeAsset?.browser_download_url ||
+          null
+        );
       }
       return null;
     };

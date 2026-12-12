@@ -3,6 +3,7 @@ import {
   getRedirectResult,
   onAuthStateChanged,
   signInWithCredential,
+  signInWithPopup,
   signInWithRedirect,
   User,
 } from 'firebase/auth';
@@ -13,6 +14,7 @@ import {
   googleProvider,
   upsertUserProfile,
 } from '../firebase';
+import { isNewerVersion } from '../config/appInfo';
 import { isCapacitorNative, loadApiBaseUrl } from '../config/apiBase';
 import { closeAndroidAuthPopup, openExternalUrl } from './nativeBridge';
 import { GoogleUserProfile, SavedDocumentRecord, SyncSettings } from '../types';
@@ -322,19 +324,29 @@ export const FIREBASE_AUTHORIZED_DOMAINS_URL =
 export const GOOGLE_OAUTH_CONSENT_URL =
   'https://console.cloud.google.com/apis/credentials/consent?project=iscan-517510';
 
-async function probeHostedRelayOrigin(origin: string): Promise<boolean> {
+async function probeHostedRelayOrigin(origin: string, requireModernRelay: boolean): Promise<boolean> {
   const clean = origin.trim().replace(/\/+$/, '');
   if (!clean.startsWith('https://')) return false;
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 1800);
+  const timer = window.setTimeout(() => controller.abort(), 2000);
   try {
-    const res = await fetch(`${clean}/api/health?_t=${Date.now()}`, {
+    const endpoint = requireModernRelay ? '/api/version' : '/api/health';
+    const res = await fetch(`${clean}${endpoint}?_t=${Date.now()}`, {
       cache: 'no-store',
       signal: controller.signal,
     });
     if (!res.ok) return false;
-    const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
-    return Boolean(data?.ok);
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      rawVersion?: string;
+      version?: string;
+    } | null;
+    if (!requireModernRelay) {
+      return Boolean(data?.ok);
+    }
+    const ver = data?.rawVersion || data?.version || '';
+    // Ensure hosted relay isn't running stale pre-1.7.10 broken relay code
+    return Boolean(ver && !isNewerVersion('1.7.10', ver));
   } catch {
     return false;
   } finally {
@@ -343,13 +355,12 @@ async function probeHostedRelayOrigin(origin: string): Promise<boolean> {
 }
 
 export async function resolveReachableHostedAuthOrigin(): Promise<string | null> {
-  const candidates = Array.from(
-    new Set([loadApiBaseUrl(), HOSTED_PRE_RELAY_ORIGIN].filter(Boolean))
-  );
-  for (const origin of candidates) {
-    if (await probeHostedRelayOrigin(origin)) {
-      return origin.replace(/\/+$/, '');
-    }
+  const customApiBase = loadApiBaseUrl();
+  if (customApiBase && (await probeHostedRelayOrigin(customApiBase, false))) {
+    return customApiBase.replace(/\/+$/, '');
+  }
+  if (await probeHostedRelayOrigin(HOSTED_PRE_RELAY_ORIGIN, true)) {
+    return HOSTED_PRE_RELAY_ORIGIN;
   }
   return null;
 }
@@ -366,7 +377,7 @@ export async function signInWithGoogleCredentialTokens(
   const cred = GoogleAuthProvider.credential(cleanId, cleanAccess);
   const result = await signInWithCredential(auth, cred);
   memoryAccessToken = cleanAccess;
-  await upsertUserProfile(result.user);
+  void upsertUserProfile(result.user).catch(() => {});
   return mapFirebaseUserToProfile(result.user);
 }
 
@@ -394,18 +405,59 @@ export function extractTokensFromAuthCallbackUrl(rawUrl: string): {
   }
 }
 
+function isEmbeddedIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+function isElectronDesktopOrigin(): boolean {
+  if (typeof window === 'undefined' || isCapacitorNative()) return false;
+  const host = window.location.hostname;
+  return (host === 'localhost' || host === '127.0.0.1') && window.location.port !== '3000';
+}
+
+function isPopupBlockedError(err: unknown): boolean {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const lower = `${code} ${msg}`.toLowerCase();
+  return lower.includes('auth/popup-blocked') || lower.includes('popup_blocked');
+}
+
 /**
- * Primary 1-Click Google Sign-In via Firebase Auth Redirect:
- * Redirects to official Google account chooser & consent screen (including Drive permission);
- * on return, `consumeGoogleRedirectResult()` stores the OAuth access token in memory
- * and saves the profile to Firestore under user UID.
+ * Primary 1-Click Google Sign-In:
+ * Uses `signInWithPopup` (works in iframes, Electron, standalone browsers & native WebView),
+ * and falls back to `signInWithRedirect` on top-level mobile/web browsers if popups are blocked.
  */
 export async function signInWithGoogleFirebase(
   includeDriveScope = true
-): Promise<void> {
+): Promise<GoogleUserProfile | null> {
+  const provider = includeDriveScope ? googleProvider : basicGoogleProvider;
   try {
-    const provider = includeDriveScope ? googleProvider : basicGoogleProvider;
-    await signInWithRedirect(auth, provider);
+    const result = await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (credential?.accessToken) {
+      memoryAccessToken = credential.accessToken;
+    }
+    void upsertUserProfile(result.user).catch(() => {});
+    return mapFirebaseUserToProfile(result.user);
+  } catch (err: unknown) {
+    if (
+      isPopupBlockedError(err) &&
+      !isEmbeddedIframe() &&
+      !isCapacitorNative() &&
+      !isElectronDesktopOrigin()
+    ) {
+      await signInWithRedirect(auth, provider);
+      return null;
+    }
+    throw err;
   } finally {
     closeAndroidAuthPopup();
   }
@@ -439,9 +491,27 @@ export function buildMobileAuthCallbackUrl(
   return `${returnScheme}://auth-callback#${params.toString()}`;
 }
 
-export async function runWebMobileAuthRelay(includeDriveScope = true): Promise<void> {
+export async function runWebMobileAuthRelay(
+  returnScheme = 'alidrisiscan',
+  includeDriveScope = true
+): Promise<string | null> {
   const provider = includeDriveScope ? googleProvider : basicGoogleProvider;
-  await signInWithRedirect(auth, provider);
+  try {
+    const result = await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    const idToken = credential?.idToken ?? null;
+    const accessToken = credential?.accessToken ?? null;
+    if (!idToken && !accessToken) {
+      throw new Error('MISSING_OAUTH_CREDENTIALS');
+    }
+    return buildMobileAuthCallbackUrl(returnScheme, idToken, accessToken);
+  } catch (err: unknown) {
+    if (isPopupBlockedError(err)) {
+      await signInWithRedirect(auth, provider);
+      return null;
+    }
+    throw err;
+  }
 }
 
 /**
@@ -464,9 +534,16 @@ export async function signInWithGoogleOAuth(clientId: string): Promise<GoogleUse
 
   const token = await new Promise<string>((resolve, reject) => {
     let settled = false;
+    const timeoutId = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('OAUTH_CANCELLED'));
+    }, 45000);
+
     const finishErr = (msg: string) => {
       if (settled) return;
       settled = true;
+      window.clearTimeout(timeoutId);
       reject(new Error(msg));
     };
 
@@ -480,6 +557,7 @@ export async function signInWithGoogleOAuth(clientId: string): Promise<GoogleUse
           return;
         }
         settled = true;
+        window.clearTimeout(timeoutId);
         resolve(resp.access_token);
       },
       error_callback: (err) => {

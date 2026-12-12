@@ -65,27 +65,44 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: al-idrisi-scan-windows-exe
-          path: dist-desktop/*.exe
+          path: dist-desktop/iSCAN-Setup-latest.exe
           retention-days: 30
 
       - name: Attach .exe to GitHub Release (on tag v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist-desktop/*.exe
+          files: dist-desktop/iSCAN-Setup-latest.exe
 
       - name: Read app version
         id: pkg
         shell: bash
         run: echo "ver=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
 
+      - name: Clean stale Windows EXE assets from rolling latest release
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            for asset in $(gh release view latest --json assets --jq '.assets[].name' | grep -iE '\.(exe|blockmap)$' || true); do
+              echo "Deleting old Windows asset from latest release: $asset"
+              gh release delete-asset latest "$asset" -y || true
+            done
+          fi
+
       - name: Update rolling latest GitHub Release
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: "Al-Idrisi Scan v${{ steps.pkg.outputs.ver }}"
+          name: "iSCAN v${{ steps.pkg.outputs.ver }}"
+          body: |
+            Latest automated release for **iSCAN v${{ steps.pkg.outputs.ver }}**:
+            - Android APK: `iscan-latest.apk`
+            - Windows Setup: `iSCAN-Setup-latest.exe`
           prerelease: false
           make_latest: true
-          files: dist-desktop/*.exe
+          files: dist-desktop/iSCAN-Setup-latest.exe
           fail_on_unmatched_files: false

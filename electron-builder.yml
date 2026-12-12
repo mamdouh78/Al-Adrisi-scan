@@ -17,7 +17,7 @@ win:
       arch:
         - x64
   icon: desktop-assets/icon.ico
-  artifactName: iSCAN-Setup-${version}.${ext}
+  artifactName: iSCAN-Setup-latest.${ext}
 nsis:
   oneClick: false
   perMachine: false

@@ -624,9 +624,9 @@ export default function App() {
         const profile = await signInWithGoogleCredentialTokens(idToken, accessToken);
         let folderId: string | undefined;
         if (getInMemoryToken()) {
-          folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, false);
-          if (auth.currentUser) {
-            await upsertUserProfile(auth.currentUser, folderId);
+          folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, false).catch(() => undefined);
+          if (auth.currentUser && folderId && effectiveOnlineRef.current) {
+            void upsertUserProfile(auth.currentUser, folderId).catch(() => {});
           }
         }
         setGoogleUser(profile);
@@ -670,6 +670,7 @@ export default function App() {
     async (includeDriveScope = true) => {
       setAuthError(null);
       setIsSigningInGoogle(true);
+      let waitingForExternalRelay = false;
       try {
         const customClientId = syncSettingsRef.current.googleClientId.trim();
         const hasCustomClientId =
@@ -677,12 +678,14 @@ export default function App() {
 
         if (includeDriveScope && hasCustomClientId && !isCapacitorNative()) {
           const profile = await signInWithGoogleOAuth(customClientId);
-          const folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, false);
+          const folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, false).catch(
+            () => undefined
+          );
           setGoogleUser(profile);
           updateSyncSettings((prev) => ({
             ...prev,
             demoMode: false,
-            driveFolderId: folderId,
+            ...(folderId ? { driveFolderId: folderId } : {}),
           }));
           showNotice(
             lang === 'ar'
@@ -695,35 +698,76 @@ export default function App() {
         if (isCapacitorNative()) {
           const relayLaunched = await launchHostedMobileAuthIfAvailable(includeDriveScope);
           if (relayLaunched) {
-            const onResume = () => {
-              if (document.visibilityState === 'visible') {
-                document.removeEventListener('visibilitychange', onResume);
-                setTimeout(() => {
-                  const pending = consumePendingAndroidAuthUrl();
-                  if (pending) {
-                    void completeNativeAuthCallback(pending);
-                  } else {
-                    setIsSigningInGoogle(false);
-                  }
-                }, 1200);
+            waitingForExternalRelay = true;
+            let settled = false;
+            let safetyTimer = 0;
+            const cleanup = () => {
+              document.removeEventListener('visibilitychange', onResume);
+              window.removeEventListener('focus', onFocus);
+              window.clearTimeout(safetyTimer);
+            };
+            const finishRelayWait = () => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              const pending = consumePendingAndroidAuthUrl();
+              if (pending) {
+                void completeNativeAuthCallback(pending);
+              } else {
+                setIsSigningInGoogle(false);
               }
             };
+            const onResume = () => {
+              if (document.visibilityState === 'visible') {
+                window.setTimeout(finishRelayWait, 1200);
+              }
+            };
+            const onFocus = () => {
+              window.setTimeout(finishRelayWait, 1200);
+            };
             document.addEventListener('visibilitychange', onResume);
+            window.addEventListener('focus', onFocus);
+            safetyTimer = window.setTimeout(finishRelayWait, 20000);
             return;
           }
         }
 
-        await signInWithGoogleFirebase(includeDriveScope);
-        return;
+        const profile = await signInWithGoogleFirebase(includeDriveScope);
+        if (profile) {
+          setGoogleUser(profile);
+          if (getInMemoryToken()) {
+            const folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, false).catch(
+              () => undefined
+            );
+            if (folderId && auth.currentUser && effectiveOnlineRef.current) {
+              void upsertUserProfile(auth.currentUser, folderId).catch(() => {});
+            }
+            updateSyncSettings((prev) => ({
+              ...prev,
+              demoMode: false,
+              ...(folderId ? { driveFolderId: folderId } : {}),
+            }));
+            showNotice(
+              lang === 'ar'
+                ? `مرحباً ${profile.name} — تم ربط حساب Google و Drive بنجاح`
+                : `Welcome ${profile.name} — Google Account & Drive connected`
+            );
+          } else {
+            updateSyncSettings((prev) => ({ ...prev, demoMode: false }));
+            showNotice(
+              lang === 'ar'
+                ? `مرحباً ${profile.name} — تم تسجيل الدخول بحساب Google بنجاح`
+                : `Welcome ${profile.name} — Google Account connected`
+            );
+          }
+        }
       } catch (err: unknown) {
         const formatted = formatGoogleAuthError(err, lang);
         setAuthError(formatted);
         showNotice(formatted);
       } finally {
-        if (!isCapacitorNative()) {
+        if (!waitingForExternalRelay) {
           setIsSigningInGoogle(false);
-        } else {
-          setTimeout(() => setIsSigningInGoogle(false), 450);
         }
       }
     },
@@ -2440,12 +2484,18 @@ export default function App() {
 
   if (isMobileAuthRelay) {
     const relayParams = new URLSearchParams(window.location.search);
+    const returnScheme = relayParams.get('return_scheme') || 'alidrisiscan';
     const defaultIncludeDrive = relayParams.get('include_drive') !== '0';
     const handleRelaySignIn = async (withDrive: boolean) => {
       setRelayError(null);
       setRelayBusy(true);
       try {
-        await runWebMobileAuthRelay(withDrive);
+        const callbackUrl = await runWebMobileAuthRelay(returnScheme, withDrive);
+        if (callbackUrl) {
+          setRelayDeepLinkUrl(callbackUrl);
+          setRelayBusy(false);
+          window.location.href = callbackUrl;
+        }
       } catch (err: unknown) {
         setRelayError(formatGoogleAuthError(err, lang));
         setRelayBusy(false);

@@ -297,11 +297,16 @@ public class MainActivity extends BridgeActivity {
         return lower.equals("localhost")
             || lower.equals("127.0.0.1")
             || lower.equals("accounts.google.com")
+            || lower.equals("myaccount.google.com")
             || lower.equals("apis.google.com")
             || lower.equals("accounts.youtube.com")
+            || lower.contains(".google.")
             || lower.endsWith(".google.com")
             || lower.endsWith(".googleapis.com")
+            || lower.endsWith(".googleusercontent.com")
             || lower.endsWith(".gstatic.com")
+            || lower.endsWith(".pki.goog")
+            || lower.endsWith(".recaptcha.net")
             || lower.endsWith(".firebaseapp.com")
             || lower.endsWith(".web.app");
     }
@@ -641,9 +646,11 @@ public class MainActivity extends BridgeActivity {
                         URL urlObj = new URL(currentUrl);
                         conn = (HttpURLConnection) urlObj.openConnection();
                         conn.setInstanceFollowRedirects(false);
+                        conn.setUseCaches(false);
                         conn.setConnectTimeout(15000);
                         conn.setReadTimeout(30000);
                         conn.setRequestProperty("User-Agent", "iSCAN-Android-Updater/1.0");
+                        conn.setRequestProperty("Cache-Control", "no-cache, no-store");
                         int code = conn.getResponseCode();
                         if (code >= 300 && code < 400) {
                             String location = conn.getHeaderField("Location");
@@ -714,6 +721,7 @@ public class MainActivity extends BridgeActivity {
             }
             String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
             return "github.com".equals(host)
+                || host.endsWith(".github.com")
                 || "objects.githubusercontent.com".equals(host)
                 || host.endsWith(".githubusercontent.com");
         } catch (Exception e) {
@@ -1055,7 +1063,7 @@ public class MainActivity extends BridgeActivity {
                         }
                     } catch (Exception ignored) {
                     }
-                }, 4000);
+                }, 20000);
 
                 WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
                 transport.setWebView(popupWebView);
