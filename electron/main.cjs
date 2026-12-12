@@ -1,11 +1,98 @@
 const { app, BrowserWindow, session, shell, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const https = require('https');
+const { spawn } = require('child_process');
 const express = require('express');
 const dotenv = require('dotenv');
 
 let mainWindow = null;
 let localServer = null;
+let desktopUpdateStatus = { state: 'idle', progress: 0, error: '' };
+
+function isAllowedUpdateDownloadUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'github.com' ||
+      host === 'objects.githubusercontent.com' ||
+      host.endsWith('.githubusercontent.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function downloadFileWithRedirects(targetUrl, destPath, onProgress, redirectsLeft = 8) {
+  return new Promise((resolve, reject) => {
+    if (!isAllowedUpdateDownloadUrl(targetUrl)) {
+      reject(new Error('UNTRUSTED_UPDATE_URL'));
+      return;
+    }
+    const req = https.get(
+      targetUrl,
+      {
+        headers: {
+          'User-Agent': 'iSCAN-Desktop-Updater/1.0',
+        },
+      },
+      (response) => {
+        const status = response.statusCode || 0;
+        if (
+          status >= 300 &&
+          status < 400 &&
+          response.headers.location &&
+          redirectsLeft > 0
+        ) {
+          response.resume();
+          const nextUrl = new URL(response.headers.location, targetUrl).toString();
+          downloadFileWithRedirects(nextUrl, destPath, onProgress, redirectsLeft - 1)
+            .then(resolve)
+            .catch(reject);
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          response.resume();
+          reject(new Error(`HTTP_${status}`));
+          return;
+        }
+
+        const totalBytes = Number(response.headers['content-length'] || 0);
+        let receivedBytes = 0;
+        const out = fs.createWriteStream(destPath);
+
+        response.on('data', (chunk) => {
+          receivedBytes += chunk.length;
+          if (totalBytes > 0) {
+            const pct = Math.min(99, Math.round((receivedBytes * 100) / totalBytes));
+            onProgress(pct);
+          }
+        });
+
+        response.pipe(out);
+
+        out.on('finish', () => {
+          out.close(() => {
+            onProgress(100);
+            resolve(destPath);
+          });
+        });
+
+        out.on('error', (err) => {
+          fs.unlink(destPath, () => {});
+          reject(err);
+        });
+      }
+    );
+
+    req.on('error', (err) => {
+      fs.unlink(destPath, () => {});
+      reject(err);
+    });
+  });
+}
 
 function loadDesktopEnv() {
   const userEnvPath = path.join(app.getPath('userData'), '.env');
@@ -35,7 +122,7 @@ async function startEmbeddedServer() {
     res.setHeader('Pragma', 'no-cache');
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
-      const rawVersion = String(pkg.version || '1.7.6').replace(/^v/, '');
+      const rawVersion = String(pkg.version || '1.7.7').replace(/^v/, '');
       res.json({
         version: `v${rawVersion}`,
         rawVersion,
@@ -45,13 +132,65 @@ async function startEmbeddedServer() {
       });
     } catch {
       res.json({
-        version: 'v1.7.6',
-        rawVersion: '1.7.6',
+        version: 'v1.7.7',
+        rawVersion: '1.7.7',
         appName: 'الإدريسي سكان',
         desktop: true,
         serverTime: new Date().toISOString(),
       });
     }
+  });
+
+  expressApp.get('/api/desktop/update-status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(desktopUpdateStatus);
+  });
+
+  expressApp.post('/api/desktop/download-and-install-update', (req, res) => {
+    const downloadUrl = String(req.body?.downloadUrl || '').trim();
+    if (!isAllowedUpdateDownloadUrl(downloadUrl)) {
+      res.status(400).json({ ok: false, error: 'INVALID_UPDATE_URL' });
+      return;
+    }
+    if (desktopUpdateStatus.state === 'downloading' || desktopUpdateStatus.state === 'installing') {
+      res.json({ ok: true, status: desktopUpdateStatus });
+      return;
+    }
+
+    const installerPath = path.join(app.getPath('temp'), `iSCAN-Setup-Update-${Date.now()}.exe`);
+    desktopUpdateStatus = { state: 'downloading', progress: 0, error: '' };
+    res.json({ ok: true, status: desktopUpdateStatus });
+
+    downloadFileWithRedirects(downloadUrl, installerPath, (pct) => {
+      desktopUpdateStatus = { state: 'downloading', progress: pct, error: '' };
+    })
+      .then(() => {
+        desktopUpdateStatus = { state: 'installing', progress: 100, error: '' };
+        if (process.platform === 'win32') {
+          const child = spawn(
+            'cmd.exe',
+            ['/c', `timeout /t 2 /nobreak >nul && start "" "${installerPath}"`],
+            {
+              detached: true,
+              stdio: 'ignore',
+              windowsHide: true,
+            }
+          );
+          child.unref();
+        } else {
+          shell.openPath(installerPath);
+        }
+        setTimeout(() => {
+          app.quit();
+        }, 500);
+      })
+      .catch((err) => {
+        desktopUpdateStatus = {
+          state: 'error',
+          progress: 0,
+          error: err instanceof Error ? err.message : 'Download failed',
+        };
+      });
   });
 
   async function callWithRetry(fn, maxRetries = 2) {

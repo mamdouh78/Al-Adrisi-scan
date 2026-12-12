@@ -14,6 +14,14 @@ export interface AlIdrisiAndroidBridge {
   openExternalUrl?: (url: string) => boolean;
   closeAuthPopup?: () => void;
   consumePendingAuthUrl?: () => string;
+  downloadAndInstallApk?: (apkUrl: string) => boolean;
+  getApkUpdateStatus?: () => string;
+}
+
+export interface NativeApkUpdateStatus {
+  state: 'idle' | 'downloading' | 'installing' | 'permission-required' | 'error';
+  progress: number;
+  error?: string;
 }
 
 declare global {
@@ -148,4 +156,35 @@ export function openExternalUrl(url: string): boolean {
   link.click();
   link.remove();
   return true;
+}
+
+export function nativeDownloadAndInstallApk(apkUrl: string): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.downloadAndInstallApk !== 'function') {
+    return false;
+  }
+  try {
+    return Boolean(bridge.downloadAndInstallApk(apkUrl));
+  } catch {
+    return false;
+  }
+}
+
+export function nativeGetApkUpdateStatus(): NativeApkUpdateStatus | null {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.getApkUpdateStatus !== 'function') {
+    return null;
+  }
+  try {
+    const raw = bridge.getApkUpdateStatus();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<NativeApkUpdateStatus>;
+    return {
+      state: parsed.state || 'idle',
+      progress: typeof parsed.progress === 'number' ? parsed.progress : 0,
+      error: parsed.error,
+    };
+  } catch {
+    return null;
+  }
 }

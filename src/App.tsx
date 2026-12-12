@@ -2644,20 +2644,25 @@ export default function App() {
               <button
                 type="button"
                 disabled={appUpdater.isApplyingUpdate}
-                onClick={() => void appUpdater.applyUpdate(false)}
-                className="min-h-[36px] px-3 py-1 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 text-xs font-bold transition-colors cursor-pointer"
+                onClick={() => void appUpdater.applyUpdate()}
+                className="min-h-[36px] px-3.5 py-1 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-70 text-slate-950 text-xs font-bold transition-colors cursor-pointer"
               >
                 {appUpdater.isApplyingUpdate
-                  ? isRtl
-                    ? 'جاري التحديث...'
-                    : 'Updating...'
-                  : appUpdater.remoteReleaseUrl
+                  ? appUpdater.updatePhase === 'downloading' &&
+                    typeof appUpdater.updateProgress === 'number'
                     ? isRtl
-                      ? 'تحميل التحديث'
-                      : 'Download Update'
-                    : isRtl
-                      ? 'تحديث الآن'
-                      : 'Update Now'}
+                      ? `جاري التحميل ${appUpdater.updateProgress}%...`
+                      : `Downloading ${appUpdater.updateProgress}%...`
+                    : appUpdater.updatePhase === 'installing'
+                      ? isRtl
+                        ? 'جاري التثبيت...'
+                        : 'Installing...'
+                      : isRtl
+                        ? 'جاري التحديث...'
+                        : 'Updating...'
+                  : isRtl
+                    ? 'تحديث الآن'
+                    : 'Update Now'}
               </button>
               <button
                 type="button"
@@ -2801,17 +2806,17 @@ export default function App() {
             latestVersion={appUpdater.latestVersion}
             updateAvailable={appUpdater.updateAvailable}
             isApplyingUpdate={appUpdater.isApplyingUpdate}
+            updateProgress={appUpdater.updateProgress}
+            updatePhase={appUpdater.updatePhase}
+            updateError={appUpdater.updateError}
             offlineReady={appUpdater.offlineReady}
             updateCheckState={appUpdater.checkState}
             lastCheckedAt={appUpdater.lastCheckedAt}
             isInstallable={appUpdater.isInstallable}
             isInstalled={appUpdater.isInstalled}
             isIOS={appUpdater.isIOS}
-            githubRepo={appUpdater.githubRepo}
-            remoteReleaseUrl={appUpdater.remoteReleaseUrl}
             onCheckForUpdates={() => appUpdater.checkForUpdates()}
             onApplyUpdate={appUpdater.applyUpdate}
-            onSaveGithubRepo={appUpdater.updateGithubRepo}
             onInstallApp={appUpdater.installApp}
             onOpenSyncSettings={() => openWorkspace('sync-settings')}
             onSyncAllQueued={syncAllQueued}

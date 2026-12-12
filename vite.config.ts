@@ -7,7 +7,7 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
-  let pkgVersion = '1.7.6';
+  let pkgVersion = '1.7.7';
   try {
     const pkg = JSON.parse(
       fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf-8')

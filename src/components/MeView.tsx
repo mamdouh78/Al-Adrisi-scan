@@ -32,7 +32,10 @@ import {
   FIREBASE_AUTHORIZED_DOMAINS_URL,
   GOOGLE_OAUTH_CONSENT_URL,
 } from '../utils/googleDriveSync';
-import type { UpdateCheckState } from '../hooks/useAppUpdaterAndInstall';
+import type {
+  UpdateCheckState,
+  UpdateInstallPhase,
+} from '../hooks/useAppUpdaterAndInstall';
 import rafiqIconUrl from '../assets/images/rafiq_quran_icon_1796767379946.jpg';
 import {
   AL_IDRISI_FACEBOOK_URL,
@@ -67,17 +70,17 @@ interface MeViewProps {
   latestVersion: string;
   updateAvailable: boolean;
   isApplyingUpdate?: boolean;
+  updateProgress?: number | null;
+  updatePhase?: UpdateInstallPhase;
+  updateError?: string | null;
   offlineReady: boolean;
   updateCheckState: UpdateCheckState;
   lastCheckedAt: number | null;
   isInstallable: boolean;
   isInstalled: boolean;
   isIOS: boolean;
-  githubRepo: string;
-  remoteReleaseUrl: string | null;
   onCheckForUpdates: () => Promise<void>;
-  onApplyUpdate: (forceReload?: boolean) => Promise<void>;
-  onSaveGithubRepo: (repo: string) => Promise<string>;
+  onApplyUpdate: () => Promise<void>;
   onInstallApp: () => Promise<boolean>;
   onOpenSyncSettings: () => void;
   onSyncAllQueued: () => Promise<void>;
@@ -111,17 +114,17 @@ export const MeView: React.FC<MeViewProps> = ({
   latestVersion,
   updateAvailable,
   isApplyingUpdate = false,
+  updateProgress = null,
+  updatePhase = 'idle',
+  updateError = null,
   offlineReady,
   updateCheckState,
   lastCheckedAt,
   isInstallable,
   isInstalled,
   isIOS,
-  githubRepo,
-  remoteReleaseUrl,
   onCheckForUpdates,
   onApplyUpdate,
-  onSaveGithubRepo,
   onInstallApp,
   onOpenSyncSettings,
   onSyncAllQueued,
@@ -506,26 +509,30 @@ export const MeView: React.FC<MeViewProps> = ({
           <button
             type="button"
             disabled={isApplyingUpdate}
-            onClick={() => void onApplyUpdate(false)}
-            className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            onClick={() => void onApplyUpdate()}
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-70 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
           >
-            {remoteReleaseUrl ? (
-              <Download className="w-4 h-4" />
+            {isApplyingUpdate ? (
+              <RefreshCw className="w-4 h-4 animate-spin" />
             ) : (
-              <RefreshCw className={`w-4 h-4 ${isApplyingUpdate ? 'animate-spin' : ''}`} />
+              <Download className="w-4 h-4" />
             )}
             <span>
               {isApplyingUpdate
-                ? isRtl
-                  ? 'جاري التحديث...'
-                  : 'Updating...'
-                : remoteReleaseUrl
+                ? updatePhase === 'downloading' && typeof updateProgress === 'number'
                   ? isRtl
-                    ? 'تحميل التحديث من GitHub'
-                    : 'Download from GitHub'
-                  : isRtl
-                    ? 'تحديث الآن'
-                    : 'Update Now'}
+                    ? `جاري التحميل ${updateProgress}%...`
+                    : `Downloading ${updateProgress}%...`
+                  : updatePhase === 'installing'
+                    ? isRtl
+                      ? 'جاري التثبيت...'
+                      : 'Installing...'
+                    : isRtl
+                      ? 'جاري التحديث...'
+                      : 'Updating...'
+                : isRtl
+                  ? 'تحديث الآن'
+                  : 'Update Now'}
             </span>
           </button>
         </div>
@@ -802,11 +809,6 @@ export const MeView: React.FC<MeViewProps> = ({
                     : ' · Offline Cached'
                   : ''}
               </p>
-              {githubRepo && (
-                <p className="text-[11px] text-slate-400 font-mono-num" dir="ltr">
-                  GitHub: {githubRepo}
-                </p>
-              )}
             </div>
           </div>
           {lastCheckedAt && (
@@ -820,29 +822,68 @@ export const MeView: React.FC<MeViewProps> = ({
         </div>
 
         {updateAvailable && (
-          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2.5">
-            <span className="text-xs font-bold text-amber-950">
-              {isRtl
-                ? `يتوفر تحديث جديد (${latestVersion}) جاهز للتثبيت الآن`
-                : `New update (${latestVersion}) is ready to install`}
-            </span>
-            <button
-              type="button"
-              disabled={isApplyingUpdate}
-              onClick={() => void onApplyUpdate(false)}
-              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-600 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isApplyingUpdate ? 'animate-spin' : ''}`} />
-              <span>
-                {isApplyingUpdate
-                  ? isRtl
-                    ? 'جاري التحديث...'
-                    : 'Updating...'
-                  : isRtl
-                    ? 'تحديث التطبيق الآن'
-                    : 'Update Now'}
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <span className="text-xs font-bold text-amber-950">
+                {isRtl
+                  ? `يتوفر تحديث جديد (${latestVersion}) جاهز للتثبيت المباشر`
+                  : `New update (${latestVersion}) is ready for direct install`}
               </span>
-            </button>
+              <button
+                type="button"
+                disabled={isApplyingUpdate}
+                onClick={() => void onApplyUpdate()}
+                className="min-h-[40px] px-4 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-600 disabled:opacity-70 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                {isApplyingUpdate ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {isApplyingUpdate
+                    ? updatePhase === 'downloading' && typeof updateProgress === 'number'
+                      ? isRtl
+                        ? `جاري التحميل ${updateProgress}%...`
+                        : `Downloading ${updateProgress}%...`
+                      : updatePhase === 'installing'
+                        ? isRtl
+                          ? 'جاري التثبيت...'
+                          : 'Installing...'
+                        : isRtl
+                          ? 'جاري التحديث...'
+                          : 'Updating...'
+                    : isRtl
+                      ? 'تحديث التطبيق الآن'
+                      : 'Update Now'}
+                </span>
+              </button>
+            </div>
+
+            {isApplyingUpdate && typeof updateProgress === 'number' && (
+              <div className="w-full h-2 rounded-full bg-amber-200/80 overflow-hidden">
+                <div
+                  className="h-full bg-teal-700 transition-all duration-300"
+                  style={{ width: `${Math.max(4, Math.min(100, updateProgress))}%` }}
+                />
+              </div>
+            )}
+
+            {updatePhase === 'permission-required' && (
+              <p className="text-[11px] text-amber-900 font-medium">
+                {isRtl
+                  ? 'يرجى السماح لتطبيق الإدريسي سكان بتثبيت التحديثات من الإعدادات المفتوحة، وسيبدأ التثبيت تلقائياً فور العودة.'
+                  : 'Please allow installing updates in Settings; installation will start automatically when you return.'}
+              </p>
+            )}
+
+            {updateError && (
+              <p className="text-[11px] text-red-700 font-medium">
+                {isRtl
+                  ? 'تعذر تحميل التحديث الآن. تأكد من اتصالك بالإنترنت ثم أعد المحاولة.'
+                  : 'Could not download the update right now. Check your connection and try again.'}
+              </p>
+            )}
           </div>
         )}
 
@@ -868,8 +909,8 @@ export const MeView: React.FC<MeViewProps> = ({
         {updateCheckState === 'check-failed' && !updateAvailable && (
           <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">
             {isRtl
-              ? 'تعذر الوصول إلى خادم التحديثات حالياً. تأكد من الاتصال بالإنترنت أو اضغط "تحديث قسري" لفتح صفحة الإصدارات مباشرة.'
-              : 'Could not reach the update server right now. Check your connection or tap Force Refresh to open the Releases page.'}
+              ? 'تعذر التحقق من التحديثات حالياً. تأكد من الاتصال بالإنترنت ثم أعد المحاولة.'
+              : 'Could not check for updates right now. Check your internet connection and try again.'}
           </div>
         )}
 
@@ -888,46 +929,13 @@ export const MeView: React.FC<MeViewProps> = ({
             <span>
               {updateCheckState === 'checking'
                 ? isRtl
-                  ? 'جاري الفحص...'
-                  : 'Checking...'
+                  ? 'جاري البحث عن تحديثات...'
+                  : 'Checking for updates...'
                 : isRtl
-                  ? 'التحقق من التحديثات الآن'
+                  ? 'البحث عن التحديثات'
                   : 'Check for Updates'}
             </span>
           </button>
-
-          <button
-            type="button"
-            disabled={isApplyingUpdate}
-            onClick={() => void onApplyUpdate(true)}
-            className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 text-teal-300 ${isApplyingUpdate ? 'animate-spin' : ''}`} />
-            <span>
-              {isApplyingUpdate
-                ? isRtl
-                  ? 'جاري التحميل...'
-                  : 'Refreshing...'
-                : isRtl
-                  ? 'تحديث قسري'
-                  : 'Force Refresh'}
-            </span>
-          </button>
-
-          {githubRepo && (
-            <button
-              type="button"
-              onClick={() =>
-                openExternalUrl(
-                  remoteReleaseUrl || `https://github.com/${githubRepo}/releases/tag/latest`
-                )
-              }
-              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>{isRtl ? 'صفحة الإصدارات' : 'Releases'}</span>
-            </button>
-          )}
 
           {!isInstalled && isInstallable && (
             <button

@@ -53,6 +53,11 @@ declare global {
   }
 }
 
+const LEGACY_AUTO_CLIENT_IDS = new Set([
+  '959868266181-nv5fq24hib13s7ps76g3mf6u7dr534n6.apps.googleusercontent.com',
+  '206730012940-nv5fq24hib13s7ps76g3mf6u7dr534n6.apps.googleusercontent.com',
+]);
+
 export function loadSyncSettings(): SyncSettings {
   const envClientId =
     (typeof import.meta !== 'undefined' &&
@@ -64,9 +69,13 @@ export function loadSyncSettings(): SyncSettings {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SyncSettings>;
+      const storedClientId = (parsed.googleClientId || '').trim();
+      const sanitizedStoredClientId = LEGACY_AUTO_CLIENT_IDS.has(storedClientId)
+        ? ''
+        : storedClientId;
       return {
         googleClientId: (
-          parsed.googleClientId ||
+          sanitizedStoredClientId ||
           envClientId ||
           FIREBASE_OAUTH_CLIENT_ID ||
           ''

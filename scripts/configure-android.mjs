@@ -43,6 +43,15 @@ if (fs.existsSync(appBuildGradlePath)) {
     gradle = gradle.replace(/defaultConfig\s*\{/, `${packagingBlock}\n    defaultConfig {`);
   }
 
+  gradle = gradle.replace(/\bminifyEnabled\s+false\b/g, 'minifyEnabled true');
+
+  if (!gradle.includes('shrinkResources')) {
+    gradle = gradle.replace(
+      /\bminifyEnabled\s+true\b/,
+      'minifyEnabled true\n            shrinkResources true'
+    );
+  }
+
   if (!gradle.includes('ANDROID_KEYSTORE_PATH')) {
     const signingBlock = `
     signingConfigs {
@@ -57,9 +66,7 @@ if (fs.existsSync(appBuildGradlePath)) {
     }
     buildTypes {
         release {
-            if (System.getenv("ANDROID_KEYSTORE_PATH")) {
-                signingConfig signingConfigs.release
-            }`;
+            signingConfig System.getenv("ANDROID_KEYSTORE_PATH") ? signingConfigs.release : signingConfigs.debug`;
     gradle = gradle.replace(/buildTypes\s*\{\s*release\s*\{/, signingBlock);
   }
 
@@ -67,6 +74,26 @@ if (fs.existsSync(appBuildGradlePath)) {
   console.log(
     `Updated app/build.gradle -> versionName=${rawVersion}, versionCode=${versionCode} (upgrade-ready)`
   );
+}
+
+// 1b. Ensure ProGuard keeps JavascriptInterface native bridge and Capacitor classes
+const proguardPath = path.join(androidDir, 'app', 'proguard-rules.pro');
+const requiredProguard = `
+# Keep Al-Idrisi Scan / iSCAN native Android WebView bridge & Capacitor runtime
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepattributes JavascriptInterface,*Annotation*
+-keep class com.elidrise.iscan.** { *; }
+-keep class com.getcapacitor.** { *; }
+`;
+if (fs.existsSync(proguardPath)) {
+  const existingProguard = fs.readFileSync(proguardPath, 'utf-8');
+  if (!existingProguard.includes('com.elidrise.iscan')) {
+    fs.writeFileSync(proguardPath, `${existingProguard.trim()}\n${requiredProguard}`, 'utf-8');
+  }
+} else {
+  fs.writeFileSync(proguardPath, requiredProguard.trimStart(), 'utf-8');
 }
 
 // 2. Update strings.xml with Arabic app name
@@ -195,6 +222,7 @@ import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -222,7 +250,10 @@ import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.Locale;
 import org.json.JSONObject;
 
@@ -231,6 +262,10 @@ public class MainActivity extends BridgeActivity {
     private WebView activePrintWebView = null;
     private Dialog activeAuthDialog = null;
     private volatile String pendingDeepLinkAuthUrl = null;
+    private volatile String apkUpdateState = "idle";
+    private volatile int apkUpdateProgress = 0;
+    private volatile String apkUpdateError = "";
+    private volatile File pendingInstallApkFile = null;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private static void cleanWebViewUserAgent(WebSettings settings) {
@@ -555,6 +590,183 @@ public class MainActivity extends BridgeActivity {
                 }
             });
             return true;
+        }
+
+        @JavascriptInterface
+        public String getApkUpdateStatus() {
+            try {
+                JSONObject obj = new JSONObject();
+                obj.put("state", apkUpdateState);
+                obj.put("progress", apkUpdateProgress);
+                obj.put("error", apkUpdateError);
+                return obj.toString();
+            } catch (Exception e) {
+                return "{\\"state\\":\\"idle\\",\\"progress\\":0}";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean downloadAndInstallApk(final String apkUrl) {
+            if (apkUrl == null) return false;
+            final String cleanUrl = apkUrl.trim();
+            if (!isAllowedUpdateHost(cleanUrl)) {
+                return false;
+            }
+            if ("downloading".equals(apkUpdateState)) {
+                return true;
+            }
+            apkUpdateState = "downloading";
+            apkUpdateProgress = 0;
+            apkUpdateError = "";
+            pendingInstallApkFile = null;
+
+            new Thread(() -> {
+                HttpURLConnection conn = null;
+                File outFile = null;
+                try {
+                    File updateDir = new File(getCacheDir(), "updates");
+                    if (!updateDir.exists()) {
+                        updateDir.mkdirs();
+                    }
+                    outFile = new File(updateDir, "iscan-update.apk");
+                    if (outFile.exists()) {
+                        outFile.delete();
+                    }
+
+                    String currentUrl = cleanUrl;
+                    for (int hop = 0; hop < 8; hop++) {
+                        if (!isAllowedUpdateHost(currentUrl)) {
+                            throw new SecurityException("Untrusted update host");
+                        }
+                        URL urlObj = new URL(currentUrl);
+                        conn = (HttpURLConnection) urlObj.openConnection();
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setConnectTimeout(15000);
+                        conn.setReadTimeout(30000);
+                        conn.setRequestProperty("User-Agent", "iSCAN-Android-Updater/1.0");
+                        int code = conn.getResponseCode();
+                        if (code >= 300 && code < 400) {
+                            String location = conn.getHeaderField("Location");
+                            conn.disconnect();
+                            conn = null;
+                            if (location == null || location.trim().isEmpty()) {
+                                throw new RuntimeException("Missing redirect location");
+                            }
+                            currentUrl = new URL(urlObj, location).toString();
+                            continue;
+                        }
+                        if (code < 200 || code >= 300) {
+                            throw new RuntimeException("HTTP " + code);
+                        }
+                        break;
+                    }
+
+                    if (conn == null) {
+                        throw new RuntimeException("Failed to connect");
+                    }
+
+                    long totalBytes = conn.getContentLengthLong();
+                    try (InputStream in = conn.getInputStream();
+                         FileOutputStream fos = new FileOutputStream(outFile)) {
+                        byte[] buf = new byte[16384];
+                        long received = 0;
+                        int read;
+                        while ((read = in.read(buf)) != -1) {
+                            fos.write(buf, 0, read);
+                            received += read;
+                            if (totalBytes > 0) {
+                                int pct = (int) Math.min(99L, (received * 100L) / totalBytes);
+                                apkUpdateProgress = pct;
+                            }
+                        }
+                        fos.flush();
+                    }
+
+                    if (outFile.length() < 102400L) {
+                        throw new RuntimeException("Invalid APK file downloaded");
+                    }
+
+                    apkUpdateProgress = 100;
+                    final File readyApk = outFile;
+                    runOnUiThread(() -> launchApkInstaller(readyApk));
+                } catch (Exception ex) {
+                    if (outFile != null && outFile.exists()) {
+                        outFile.delete();
+                    }
+                    apkUpdateState = "error";
+                    apkUpdateProgress = 0;
+                    apkUpdateError = ex.getMessage() != null ? ex.getMessage() : "Download failed";
+                } finally {
+                    if (conn != null) {
+                        conn.disconnect();
+                    }
+                }
+            }).start();
+            return true;
+        }
+    }
+
+    private static boolean isAllowedUpdateHost(String rawUrl) {
+        try {
+            Uri uri = Uri.parse(rawUrl);
+            if (!"https".equalsIgnoreCase(uri.getScheme())) {
+                return false;
+            }
+            String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
+            return "github.com".equals(host)
+                || "objects.githubusercontent.com".equals(host)
+                || host.endsWith(".githubusercontent.com");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void launchApkInstaller(File apkFile) {
+        if (apkFile == null || !apkFile.exists()) {
+            apkUpdateState = "error";
+            apkUpdateError = "APK missing";
+            return;
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !getPackageManager().canRequestPackageInstalls()) {
+                pendingInstallApkFile = apkFile;
+                apkUpdateState = "permission-required";
+                Intent permIntent = new Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName())
+                );
+                startActivity(permIntent);
+                return;
+            }
+
+            pendingInstallApkFile = null;
+            apkUpdateState = "installing";
+            Uri apkUri = FileProvider.getUriForFile(
+                MainActivity.this,
+                getPackageName() + ".fileprovider",
+                apkFile
+            );
+            Intent installIntent = new Intent(Intent.ACTION_VIEW);
+            installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(installIntent);
+        } catch (Exception ex) {
+            apkUpdateState = "error";
+            apkUpdateError = ex.getMessage() != null ? ex.getMessage() : "Install failed";
+        }
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (pendingInstallApkFile != null
+            && pendingInstallApkFile.exists()
+            && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            && getPackageManager().canRequestPackageInstalls()) {
+            File fileToInstall = pendingInstallApkFile;
+            pendingInstallApkFile = null;
+            mainHandler.postDelayed(() -> launchApkInstaller(fileToInstall), 250);
         }
     }
 
