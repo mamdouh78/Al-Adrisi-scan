@@ -4,7 +4,7 @@ copyright: Copyright © 2026 Eng. Mamdouh Idris
 compression: maximum
 directories:
   output: dist-desktop
-  buildResources: build
+  buildResources: desktop-assets
 files:
   - dist/**/*
   - electron/**/*
@@ -16,7 +16,7 @@ win:
     - target: nsis
       arch:
         - x64
-  icon: build/icon.ico
+  icon: desktop-assets/icon.ico
   artifactName: iSCAN-Setup-${version}.${ext}
 nsis:
   oneClick: false
@@ -25,8 +25,8 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: iSCAN
-  installerIcon: build/icon.ico
-  uninstallerIcon: build/icon.ico
-  installerHeaderIcon: build/icon.ico
+  installerIcon: desktop-assets/icon.ico
+  uninstallerIcon: desktop-assets/icon.ico
+  installerHeaderIcon: desktop-assets/icon.ico
   uninstallDisplayName: iSCAN
   deleteAppDataOnUninstall: false

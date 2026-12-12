@@ -41,6 +41,19 @@ jobs:
           VITE_API_BASE_URL: ${{ inputs.api_base_url || vars.VITE_API_BASE_URL || '' }}
         run: npm run build
 
+      - name: Ensure icon assets exist for electron-builder
+        shell: pwsh
+        run: |
+          if (!(Test-Path -Path "build")) {
+            New-Item -ItemType Directory -Path "build"
+          }
+          if (Test-Path -Path "desktop-assets/icon.ico") {
+            Copy-Item -Path "desktop-assets/icon.ico" -Destination "build/icon.ico" -Force
+          }
+          if (Test-Path -Path "desktop-assets/icon.png") {
+            Copy-Item -Path "desktop-assets/icon.png" -Destination "build/icon.png" -Force
+          }
+
       - name: Build Windows NSIS Setup Installer (.exe)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
