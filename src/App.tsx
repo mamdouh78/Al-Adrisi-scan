@@ -83,7 +83,9 @@ import {
 import { isCapacitorNative } from './config/apiBase';
 import { consumePendingAndroidAuthUrl } from './utils/nativeBridge';
 import {
+  buildMobileAuthCallbackUrl,
   clearGoogleSession,
+  consumeGoogleRedirectResult,
   createDemoGoogleProfile,
   DRIVE_FOLDER_NAME,
   ensureDriveAppFolder,
@@ -427,6 +429,75 @@ export default function App() {
     });
   }, []);
 
+  // Process pending Google signInWithRedirect result once upon page load
+  const redirectHandledRef = useRef(false);
+  useEffect(() => {
+    if (redirectHandledRef.current) return;
+    redirectHandledRef.current = true;
+
+    const searchParams =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const isRelay = !isCapacitorNative() && searchParams?.get('mobile_auth') === '1';
+
+    void (async () => {
+      try {
+        const outcome = await consumeGoogleRedirectResult();
+        if (!outcome) return;
+
+        if (isRelay) {
+          if (outcome.idToken || outcome.accessToken) {
+            const returnScheme = searchParams?.get('return_scheme') || 'alidrisiscan';
+            const callbackUrl = buildMobileAuthCallbackUrl(
+              returnScheme,
+              outcome.idToken,
+              outcome.accessToken
+            );
+            setRelayDeepLinkUrl(callbackUrl);
+            window.location.href = callbackUrl;
+          }
+          return;
+        }
+
+        setAuthError(null);
+        setGoogleUser((prev) => (prev?.isDemo ? prev : outcome.profile));
+
+        if (outcome.accessToken) {
+          const folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, false).catch(
+            () => undefined
+          );
+          if (folderId && auth.currentUser && effectiveOnlineRef.current) {
+            void upsertUserProfile(auth.currentUser, folderId).catch(() => {});
+          }
+          updateSyncSettings((prev) => ({
+            ...prev,
+            demoMode: false,
+            ...(folderId ? { driveFolderId: folderId } : {}),
+          }));
+          showNotice(
+            lang === 'ar'
+              ? `مرحباً ${outcome.profile.name} — تم ربط حساب Google و Drive بنجاح`
+              : `Welcome ${outcome.profile.name} — Google Account & Drive connected`
+          );
+        } else {
+          updateSyncSettings((prev) => ({ ...prev, demoMode: false }));
+          showNotice(
+            lang === 'ar'
+              ? `مرحباً ${outcome.profile.name} — تم تسجيل الدخول بحساب Google بنجاح`
+              : `Welcome ${outcome.profile.name} — Google Account connected`
+          );
+        }
+      } catch (err: unknown) {
+        const formatted = formatGoogleAuthError(err, lang);
+        if (isRelay) {
+          setRelayError(formatted);
+        } else {
+          setAuthError(formatted);
+          showNotice(formatted);
+        }
+      }
+    })();
+  }, [lang, showNotice, updateSyncSettings]);
+
   const effectiveOnline = isOnline && !syncSettings.simulatedOffline;
   const effectiveOnlineRef = useRef<boolean>(effectiveOnline);
   effectiveOnlineRef.current = effectiveOnline;
@@ -596,7 +667,7 @@ export default function App() {
   }, [completeNativeAuthCallback]);
 
   const handleSignInGoogle = useCallback(
-    async (includeDriveScope = false) => {
+    async (includeDriveScope = true) => {
       setAuthError(null);
       setIsSigningInGoogle(true);
       try {
@@ -642,29 +713,8 @@ export default function App() {
           }
         }
 
-        const profile = await signInWithGoogleFirebase(includeDriveScope);
-        let folderId: string | undefined;
-        if (getInMemoryToken()) {
-          folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, false);
-          if (auth.currentUser) {
-            await upsertUserProfile(auth.currentUser, folderId);
-          }
-        } else if (auth.currentUser) {
-          await upsertUserProfile(auth.currentUser);
-        }
-        setGoogleUser(profile);
-        updateSyncSettings((prev) => ({
-          ...prev,
-          demoMode: false,
-          ...(folderId ? { driveFolderId: folderId } : {}),
-        }));
-        showNotice(
-          lang === 'ar'
-            ? includeDriveScope
-              ? `مرحباً ${profile.name} — تم ربط Google Drive بنجاح`
-              : `مرحباً ${profile.name} — تم تسجيل الدخول بحساب Google بنجاح`
-            : `Welcome ${profile.name} — Google Account connected`
-        );
+        await signInWithGoogleFirebase(includeDriveScope);
+        return;
       } catch (err: unknown) {
         const formatted = formatGoogleAuthError(err, lang);
         setAuthError(formatted);
@@ -2390,18 +2440,14 @@ export default function App() {
 
   if (isMobileAuthRelay) {
     const relayParams = new URLSearchParams(window.location.search);
-    const returnScheme = relayParams.get('return_scheme') || 'alidrisiscan';
-    const defaultIncludeDrive = relayParams.get('include_drive') === '1';
+    const defaultIncludeDrive = relayParams.get('include_drive') !== '0';
     const handleRelaySignIn = async (withDrive: boolean) => {
       setRelayError(null);
       setRelayBusy(true);
       try {
-        const callbackUrl = await runWebMobileAuthRelay(returnScheme, withDrive);
-        setRelayDeepLinkUrl(callbackUrl);
-        window.location.href = callbackUrl;
+        await runWebMobileAuthRelay(withDrive);
       } catch (err: unknown) {
         setRelayError(formatGoogleAuthError(err, lang));
-      } finally {
         setRelayBusy(false);
       }
     };
@@ -2821,7 +2867,7 @@ export default function App() {
             onOpenSyncSettings={() => openWorkspace('sync-settings')}
             onSyncAllQueued={syncAllQueued}
             onStartDemoSync={handleStartDemoSync}
-            onSignInGoogle={() => handleSignInGoogle(false)}
+            onSignInGoogle={() => handleSignInGoogle(true)}
             onAuthorizeDrive={() => handleSignInGoogle(true)}
             isSigningInGoogle={isSigningInGoogle}
             authError={authError}
@@ -3094,7 +3140,7 @@ export default function App() {
               setAuthError(null);
               updateSyncSettings(updater);
             }}
-            onSignInGoogle={() => handleSignInGoogle(false)}
+            onSignInGoogle={() => handleSignInGoogle(true)}
             onAuthorizeDrive={() => handleSignInGoogle(true)}
             onStartDemoSync={handleStartDemoSync}
             onSignOut={handleSignOut}

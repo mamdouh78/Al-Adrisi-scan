@@ -1,8 +1,9 @@
 import {
   GoogleAuthProvider,
+  getRedirectResult,
   onAuthStateChanged,
   signInWithCredential,
-  signInWithPopup,
+  signInWithRedirect,
   User,
 } from 'firebase/auth';
 import {
@@ -24,6 +25,41 @@ const SETTINGS_KEY = 'al_idrisi_sync_settings_v1';
 // In-memory OAuth access token (never persisted in localStorage or sessionStorage)
 let memoryAccessToken: string | null = null;
 let gsiLoadPromise: Promise<void> | null = null;
+
+export interface GoogleRedirectOutcome {
+  profile: GoogleUserProfile;
+  accessToken: string | null;
+  idToken: string | null;
+}
+
+let redirectResultPromise: Promise<GoogleRedirectOutcome | null> | null = null;
+
+/**
+ * Resolves the pending Firebase signInWithRedirect outcome once on page load,
+ * extracting the Google OAuth accessToken into memory for Google Drive uploads.
+ */
+export function consumeGoogleRedirectResult(): Promise<GoogleRedirectOutcome | null> {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  if (!redirectResultPromise) {
+    redirectResultPromise = (async () => {
+      const result = await getRedirectResult(auth);
+      if (!result) return null;
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      const accessToken = credential?.accessToken ?? null;
+      const idToken = credential?.idToken ?? null;
+      if (accessToken) {
+        memoryAccessToken = accessToken;
+      }
+      await upsertUserProfile(result.user).catch(() => {});
+      return {
+        profile: mapFirebaseUserToProfile(result.user),
+        accessToken,
+        idToken,
+      };
+    })();
+  }
+  return redirectResultPromise;
+}
 
 interface GoogleTokenResponse {
   access_token?: string;
@@ -222,12 +258,13 @@ export function formatGoogleAuthError(err: unknown, lang: 'ar' | 'en'): string {
   if (
     lower.includes('auth/popup-closed-by-user') ||
     lower.includes('auth/cancelled-popup-request') ||
+    lower.includes('auth/redirect-cancelled-by-user') ||
     lower.includes('popup_closed') ||
     lower.includes('oauth_cancelled')
   ) {
     return lang === 'ar'
-      ? 'تم إغلاق نافذة تسجيل دخول Google قبل إتمام الموافقة والتصريح.'
-      : 'The Google sign-in popup was closed before completing authorization.';
+      ? 'تم إلغاء أو إغلاق صفحة تسجيل دخول Google قبل إتمام الموافقة والتصريح.'
+      : 'Google sign-in was cancelled or closed before completing authorization.';
   }
   if (lower.includes('auth/unauthorized-domain')) {
     const host =
@@ -358,22 +395,17 @@ export function extractTokensFromAuthCallbackUrl(rawUrl: string): {
 }
 
 /**
- * Primary 1-Click Google Sign-In via Firebase Auth Popup:
- * Opens official Google account chooser & consent screen (including Drive permission),
- * stores OAuth access token strictly in memory, and saves profile to Firestore under user UID.
+ * Primary 1-Click Google Sign-In via Firebase Auth Redirect:
+ * Redirects to official Google account chooser & consent screen (including Drive permission);
+ * on return, `consumeGoogleRedirectResult()` stores the OAuth access token in memory
+ * and saves the profile to Firestore under user UID.
  */
 export async function signInWithGoogleFirebase(
   includeDriveScope = true
-): Promise<GoogleUserProfile> {
+): Promise<void> {
   try {
     const provider = includeDriveScope ? googleProvider : basicGoogleProvider;
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    memoryAccessToken = includeDriveScope ? (credential?.accessToken ?? null) : null;
-
-    await upsertUserProfile(result.user);
-
-    return mapFirebaseUserToProfile(result.user);
+    await signInWithRedirect(auth, provider);
   } finally {
     closeAndroidAuthPopup();
   }
@@ -396,22 +428,20 @@ export async function launchHostedMobileAuthIfAvailable(
   return openExternalUrl(authRelayUrl);
 }
 
-export async function runWebMobileAuthRelay(
+export function buildMobileAuthCallbackUrl(
   returnScheme = 'alidrisiscan',
-  includeDriveScope = true
-): Promise<string> {
-  const provider = includeDriveScope ? googleProvider : basicGoogleProvider;
-  const result = await signInWithPopup(auth, provider);
-  const credential = GoogleAuthProvider.credentialFromResult(result);
+  idToken?: string | null,
+  accessToken?: string | null
+): string {
   const params = new URLSearchParams();
-  if (credential?.idToken) params.set('id_token', credential.idToken);
-  if (credential?.accessToken && includeDriveScope) {
-    params.set('access_token', credential.accessToken);
-  }
-  if (!params.toString()) {
-    throw new Error('MISSING_OAUTH_CREDENTIALS');
-  }
+  if (idToken) params.set('id_token', idToken);
+  if (accessToken) params.set('access_token', accessToken);
   return `${returnScheme}://auth-callback#${params.toString()}`;
+}
+
+export async function runWebMobileAuthRelay(includeDriveScope = true): Promise<void> {
+  const provider = includeDriveScope ? googleProvider : basicGoogleProvider;
+  await signInWithRedirect(auth, provider);
 }
 
 /**
