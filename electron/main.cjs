@@ -35,7 +35,7 @@ async function startEmbeddedServer() {
     res.setHeader('Pragma', 'no-cache');
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
-      const rawVersion = String(pkg.version || '1.7.4').replace(/^v/, '');
+      const rawVersion = String(pkg.version || '1.7.6').replace(/^v/, '');
       res.json({
         version: `v${rawVersion}`,
         rawVersion,
@@ -45,8 +45,8 @@ async function startEmbeddedServer() {
       });
     } catch {
       res.json({
-        version: 'v1.7.4',
-        rawVersion: '1.7.4',
+        version: 'v1.7.6',
+        rawVersion: '1.7.6',
         appName: 'الإدريسي سكان',
         desktop: true,
         serverTime: new Date().toISOString(),
@@ -473,14 +473,22 @@ function isAuthOrInternalPopupUrl(rawUrl) {
 }
 
 function createMainWindow(startUrl) {
-  const iconPath = path.join(__dirname, '..', 'desktop-assets', 'icon.png');
+  const candidateIcons = [
+    path.join(__dirname, '..', 'desktop-assets', 'icon.png'),
+    path.join(__dirname, '..', 'build', 'icon.png'),
+    path.join(__dirname, '..', 'desktop-assets', 'icon.ico'),
+    path.join(__dirname, '..', 'build', 'icon.ico'),
+    path.join(app.getAppPath(), 'desktop-assets', 'icon.png'),
+    path.join(app.getAppPath(), 'build', 'icon.png'),
+  ];
+  const iconPath = candidateIcons.find((p) => fs.existsSync(p));
   mainWindow = new BrowserWindow({
     width: 1220,
     height: 820,
     minWidth: 380,
     minHeight: 620,
     title: 'الإدريسي سكان | Al-Idrisi Scan',
-    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    icon: iconPath,
     autoHideMenuBar: true,
     backgroundColor: '#f8fafc',
     webPreferences: {
@@ -551,7 +559,7 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady().then(async () => {
     if (process.platform === 'win32') {
-      app.setAppUserModelId('com.alidrisi.scan');
+      app.setAppUserModelId('com.elidrise.iscan');
     }
     loadDesktopEnv();
 

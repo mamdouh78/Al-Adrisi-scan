@@ -21,6 +21,7 @@ import {
   RotateCw,
   Share2,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -42,6 +43,7 @@ interface BatchReviewViewProps {
   onRotatePage: (id: string, delta?: 90 | -90) => void;
   onUndoPage?: (id: string) => void;
   onResetPageToAuto?: (id: string) => void | Promise<void>;
+  onSmartEnhancePage?: (id: string) => void | Promise<void>;
   onRecordSnapshot?: (id: string) => void;
   onDeletePage: (id: string) => void;
   onMovePage?: (id: string, delta: -1 | 1) => void;
@@ -69,6 +71,7 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
   activeBatchName,
   onSelectPage,
   onRotatePage,
+  onSmartEnhancePage,
   onDeletePage,
   onReorderPage,
   onRenameActiveBatch,
@@ -92,6 +95,7 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [enhancingPageId, setEnhancingPageId] = useState<string | null>(null);
 
   const appendGalleryInputRef = useRef<HTMLInputElement | null>(null);
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
@@ -714,6 +718,36 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
 
           {/* Lightbox Bottom Bar */}
           <div className="px-4 py-3 border-t border-white/10 flex flex-wrap items-center justify-center gap-2 text-white">
+            {onSmartEnhancePage && (
+              <button
+                type="button"
+                disabled={enhancingPageId === viewerPage.id}
+                onClick={async () => {
+                  setEnhancingPageId(viewerPage.id);
+                  try {
+                    await onSmartEnhancePage(viewerPage.id);
+                  } finally {
+                    setEnhancingPageId(null);
+                  }
+                }}
+                className="min-h-[38px] px-3 rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Sparkles
+                  className={`w-4 h-4 text-amber-300 ${
+                    enhancingPageId === viewerPage.id ? 'animate-spin' : ''
+                  }`}
+                />
+                <span>
+                  {enhancingPageId === viewerPage.id
+                    ? isRtl
+                      ? 'جاري التحسين...'
+                      : 'Enhancing...'
+                    : isRtl
+                      ? 'تحسين ذكي للظلال'
+                      : 'Smart Shadow Fix'}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onRotatePage(viewerPage.id, 90)}

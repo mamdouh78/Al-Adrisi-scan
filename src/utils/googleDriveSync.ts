@@ -7,6 +7,7 @@ import {
 } from 'firebase/auth';
 import {
   auth,
+  basicGoogleProvider,
   FIREBASE_OAUTH_CLIENT_ID,
   googleProvider,
   upsertUserProfile,
@@ -253,10 +254,10 @@ export function formatGoogleAuthError(err: unknown, lang: 'ar' | 'en'): string {
       ? 'تعذر تحميل خدمة تسجيل دخول Google. تأكد من الاتصال بالإنترنت وعدم حظر accounts.google.com ثم أعد المحاولة.'
       : 'Could not load Google Sign-In script. Check your connection and ensure accounts.google.com is not blocked.';
   }
-  if (lower.includes('access_denied')) {
+  if (lower.includes('access_denied') || lower.includes('403')) {
     return lang === 'ar'
-      ? 'تم رفض الإذن أو أن حسابك غير مصرح له في إعدادات الموافقة.'
-      : 'Access was denied or the Google consent prompt was rejected.';
+      ? 'الخطأ 403 (access_denied): شاشة موافقة Google لمشروع iscan-517510 ما زالت في وضع الاختبار أو لا تسمح بهذا الحساب/صلاحية Drive. أضف بريدك في Test users أو انشر التطبيق، أو جرّب الدخول بالحساب فقط بدون Drive.'
+      : 'Error 403 (access_denied): Google OAuth consent for iscan-517510 is in Testing mode or restricts the Drive scope. Add your email to Test users / Publish App in Google Cloud, or try Basic Sign-In without Drive.';
   }
   if (lower.includes('origin_mismatch') || lower.includes('redirect_uri_mismatch') || lower.includes('invalid_client')) {
     return lang === 'ar'
@@ -270,7 +271,10 @@ const HOSTED_PRE_RELAY_ORIGIN =
   'https://ais-pre-batdjc6dtnkubt7mf5i2rw-494460876176.europe-west2.run.app';
 
 export const FIREBASE_AUTHORIZED_DOMAINS_URL =
-  'https://console.firebase.google.com/project/pioneering-mechanic-b7jcg/authentication/settings';
+  'https://console.firebase.google.com/project/iscan-517510/authentication/settings';
+
+export const GOOGLE_OAUTH_CONSENT_URL =
+  'https://console.cloud.google.com/apis/credentials/consent?project=iscan-517510';
 
 async function probeHostedRelayOrigin(origin: string): Promise<boolean> {
   const clean = origin.trim().replace(/\/+$/, '');
@@ -349,11 +353,14 @@ export function extractTokensFromAuthCallbackUrl(rawUrl: string): {
  * Opens official Google account chooser & consent screen (including Drive permission),
  * stores OAuth access token strictly in memory, and saves profile to Firestore under user UID.
  */
-export async function signInWithGoogleFirebase(): Promise<GoogleUserProfile> {
+export async function signInWithGoogleFirebase(
+  includeDriveScope = true
+): Promise<GoogleUserProfile> {
   try {
-    const result = await signInWithPopup(auth, googleProvider);
+    const provider = includeDriveScope ? googleProvider : basicGoogleProvider;
+    const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
-    memoryAccessToken = credential?.accessToken ?? null;
+    memoryAccessToken = includeDriveScope ? (credential?.accessToken ?? null) : null;
 
     await upsertUserProfile(result.user);
 
@@ -368,20 +375,30 @@ export async function signInWithGoogleFirebase(): Promise<GoogleUserProfile> {
  * is reachable, opens Chrome to complete Google sign-in on that authorized domain and returns tokens
  * via `alidrisiscan://auth-callback#id_token=...&access_token=...`.
  */
-export async function launchHostedMobileAuthIfAvailable(): Promise<boolean> {
+export async function launchHostedMobileAuthIfAvailable(
+  includeDriveScope = true
+): Promise<boolean> {
   if (!isCapacitorNative()) return false;
   const hostedOrigin = await resolveReachableHostedAuthOrigin();
   if (!hostedOrigin) return false;
-  const authRelayUrl = `${hostedOrigin}/?mobile_auth=1&return_scheme=alidrisiscan`;
+  const authRelayUrl = `${hostedOrigin}/?mobile_auth=1&return_scheme=alidrisiscan&include_drive=${
+    includeDriveScope ? '1' : '0'
+  }`;
   return openExternalUrl(authRelayUrl);
 }
 
-export async function runWebMobileAuthRelay(returnScheme = 'alidrisiscan'): Promise<string> {
-  const result = await signInWithPopup(auth, googleProvider);
+export async function runWebMobileAuthRelay(
+  returnScheme = 'alidrisiscan',
+  includeDriveScope = true
+): Promise<string> {
+  const provider = includeDriveScope ? googleProvider : basicGoogleProvider;
+  const result = await signInWithPopup(auth, provider);
   const credential = GoogleAuthProvider.credentialFromResult(result);
   const params = new URLSearchParams();
   if (credential?.idToken) params.set('id_token', credential.idToken);
-  if (credential?.accessToken) params.set('access_token', credential.accessToken);
+  if (credential?.accessToken && includeDriveScope) {
+    params.set('access_token', credential.accessToken);
+  }
   if (!params.toString()) {
     throw new Error('MISSING_OAUTH_CREDENTIALS');
   }

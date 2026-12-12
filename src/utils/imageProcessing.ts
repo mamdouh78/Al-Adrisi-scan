@@ -1,4 +1,4 @@
-import { CardRole, EnhancementSettings, Point2D, QuadCorners, ScannedPage } from '../types';
+import { CardRole, EnhancementSettings, FilterPreset, Point2D, QuadCorners, ScannedPage } from '../types';
 
 export const DEFAULT_CORNERS: QuadCorners = [
   { x: 0.06, y: 0.06 },
@@ -1367,8 +1367,241 @@ export function detectDocumentProfile(
   return 'document';
 }
 
+export interface SmartEnhancementResult {
+  enhancements: EnhancementSettings;
+  profile: 'document' | 'card';
+  metrics: {
+    darkShadowPercent: number;
+    illuminationSpread: number;
+    medianBrightness: number;
+    glarePercent: number;
+  };
+}
+
 export function buildSmartAutoEnhancements(profile: 'document' | 'card'): EnhancementSettings {
   return profile === 'card' ? { ...CARD_SAFE_ENHANCEMENTS } : { ...DEFAULT_ENHANCEMENTS };
+}
+
+function clampNum(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+function percentileFromSorted(sorted: number[], q: number): number {
+  if (sorted.length === 0) return 0;
+  const pos = clampNum(q, 0, 1) * (sorted.length - 1);
+  const lo = Math.floor(pos);
+  const hi = Math.min(sorted.length - 1, lo + 1);
+  const frac = pos - lo;
+  return sorted[lo] * (1 - frac) + sorted[hi] * frac;
+}
+
+/**
+ * Inspects the active document crop's luminance distribution, uneven illumination spread,
+ * dark cast shadows, and glare to compute tailored brightness, contrast, and shadow removal.
+ */
+export function analyzeSmartDocumentEnhancements(
+  img: HTMLImageElement,
+  corners: QuadCorners,
+  profile: 'document' | 'card',
+  options?: { mode?: 'auto' | 'enhance'; preserveFilter?: FilterPreset }
+): SmartEnhancementResult {
+  const sampleCanvas = warpPerspective(img, corners, 240);
+  const w = sampleCanvas.width;
+  const h = sampleCanvas.height;
+  const ctx = sampleCanvas.getContext('2d');
+
+  if (!ctx || w < 8 || h < 8) {
+    return {
+      enhancements: buildSmartAutoEnhancements(profile),
+      profile,
+      metrics: {
+        darkShadowPercent: 0,
+        illuminationSpread: 0,
+        medianBrightness: 180,
+        glarePercent: 0,
+      },
+    };
+  }
+
+  const { data } = ctx.getImageData(0, 0, w, h);
+  const pixelLums: number[] = [];
+  let glarePixels = 0;
+  const totalPixels = w * h;
+
+  for (let i = 0; i < totalPixels; i++) {
+    const p = i * 4;
+    const r = data[p];
+    const g = data[p + 1];
+    const b = data[p + 2];
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    pixelLums.push(lum);
+    const sat = Math.max(r, g, b) - Math.min(r, g, b);
+    if (lum > 246 && sat < 24) {
+      glarePixels++;
+    }
+  }
+
+  // Estimate local paper brightness across a 12x16 block grid
+  const gw = 12;
+  const gh = 16;
+  const blockPaperLums: number[] = [];
+
+  for (let gy = 0; gy < gh; gy++) {
+    const y0 = Math.floor((gy * h) / gh);
+    const y1 = Math.max(y0 + 1, Math.floor(((gy + 1) * h) / gh));
+    for (let gx = 0; gx < gw; gx++) {
+      const x0 = Math.floor((gx * w) / gw);
+      const x1 = Math.max(x0 + 1, Math.floor(((gx + 1) * w) / gw));
+      const cellLums: number[] = [];
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          cellLums.push(pixelLums[y * w + x]);
+        }
+      }
+      cellLums.sort((a, b) => a - b);
+      blockPaperLums.push(percentileFromSorted(cellLums, 0.88));
+    }
+  }
+
+  pixelLums.sort((a, b) => a - b);
+  const sortedBlocks = [...blockPaperLums].sort((a, b) => a - b);
+
+  const p15Lum = percentileFromSorted(pixelLums, 0.15);
+  const p50Lum = percentileFromSorted(pixelLums, 0.5);
+  const p70Lum = percentileFromSorted(pixelLums, 0.7);
+  const p90Lum = percentileFromSorted(pixelLums, 0.9);
+
+  const blockP10 = percentileFromSorted(sortedBlocks, 0.1);
+  const blockP90 = percentileFromSorted(sortedBlocks, 0.9);
+  const brightPaperLum = Math.max(120, blockP90);
+  const illuminationSpread = Math.max(0, blockP90 - blockP10);
+
+  let darkShadowBlocks = 0;
+  let deepShadowBlocks = 0;
+  for (const bl of blockPaperLums) {
+    if (bl < brightPaperLum * 0.82 || bl < 162) {
+      darkShadowBlocks++;
+    }
+    if (bl < brightPaperLum * 0.62 || bl < 118) {
+      deepShadowBlocks++;
+    }
+  }
+
+  const darkShadowFraction = darkShadowBlocks / Math.max(1, blockPaperLums.length);
+  const deepShadowFraction = deepShadowBlocks / Math.max(1, blockPaperLums.length);
+  const glareFraction = glarePixels / Math.max(1, totalPixels);
+  const contrastSpan = Math.max(20, p90Lum - p15Lum);
+
+  const isEnhanceMode = options?.mode === 'enhance';
+  const preservedFilter = options?.preserveFilter;
+
+  let filter: FilterPreset = 'original';
+  if (preservedFilter === 'grayscale' || preservedFilter === 'bw_contrast') {
+    filter = preservedFilter;
+  } else if (isEnhanceMode && profile === 'document') {
+    // Magic Color sharpens faded ink and whitens uneven shadowed backgrounds on paper documents
+    filter = 'enhanced_color';
+  }
+
+  let shadowRemoval: number;
+  let glareReduction: number;
+  let brightness: number;
+  let contrast: number;
+  let sharpness: number;
+
+  if (profile === 'card') {
+    const rawShadow =
+      36 +
+      darkShadowFraction * 52 +
+      deepShadowFraction * 28 +
+      (illuminationSpread / 120) * 24 +
+      (isEnhanceMode ? 10 : 0);
+    shadowRemoval = Math.round(clampNum(rawShadow, 34, 84));
+    glareReduction = Math.round(clampNum(16 + glareFraction * 180 + (isEnhanceMode ? 6 : 0), 14, 62));
+
+    // Gentle exposure correction that keeps ID portraits natural
+    const targetMid = 188;
+    const lumDelta = (targetMid - p70Lum) * 0.16;
+    brightness = Math.round(clampNum(lumDelta + (isEnhanceMode ? 2 : 0) - glareFraction * 25, -8, 20));
+    contrast = Math.round(
+      clampNum(
+        6 + Math.max(0, 145 - contrastSpan) * 0.15 + darkShadowFraction * 8 + (isEnhanceMode ? 4 : 0),
+        6,
+        22
+      )
+    );
+    sharpness = isEnhanceMode ? 30 : 24;
+  } else {
+    const hasModerateOrHeavyShadow =
+      deepShadowFraction > 0.06 || darkShadowFraction > 0.14 || illuminationSpread > 36;
+
+    const rawShadow =
+      (hasModerateOrHeavyShadow ? 72 : 62) +
+      darkShadowFraction * 36 +
+      deepShadowFraction * 30 +
+      (illuminationSpread / 125) * 22 +
+      (isEnhanceMode ? 12 : 0);
+    shadowRemoval = Math.round(clampNum(rawShadow, isEnhanceMode ? 76 : 60, 96));
+
+    glareReduction = Math.round(
+      clampNum(20 + glareFraction * 210 + (isEnhanceMode ? 8 : 0), 18, 68)
+    );
+
+    // Since strong shadow removal lifts dark areas toward local white,
+    // compensate global brightness carefully based on overall dimness & highlight headroom
+    const dimnessBoost = Math.max(0, 214 - p70Lum) * 0.14;
+    const medianLift = Math.max(0, 185 - p50Lum) * 0.08;
+    const glarePullback = glareFraction > 0.08 ? -Math.min(10, (glareFraction - 0.08) * 65) : 0;
+    const overBrightPullback = p50Lum > 234 ? -4 : 0;
+
+    brightness = Math.round(
+      clampNum(
+        2 + dimnessBoost + medianLift + glarePullback + overBrightPullback + (isEnhanceMode ? 4 : 0),
+        -10,
+        26
+      )
+    );
+
+    const lowContrastBoost = Math.max(0, 155 - contrastSpan) * 0.18;
+    const shadowHazeBoost = darkShadowFraction * 12 + deepShadowFraction * 10;
+    contrast = Math.round(
+      clampNum(10 + lowContrastBoost + shadowHazeBoost + (isEnhanceMode ? 6 : 0), 8, 30)
+    );
+
+    sharpness = Math.round(
+      clampNum(26 + Math.max(0, 140 - contrastSpan) * 0.08 + (isEnhanceMode ? 6 : 0), 24, 40)
+    );
+  }
+
+  return {
+    enhancements: {
+      filter,
+      shadowRemoval,
+      glareReduction,
+      brightness,
+      contrast,
+      sharpness,
+    },
+    profile,
+    metrics: {
+      darkShadowPercent: Math.round(darkShadowFraction * 100),
+      illuminationSpread: Math.round(illuminationSpread),
+      medianBrightness: Math.round(p50Lum),
+      glarePercent: Math.round(glareFraction * 100),
+    },
+  };
+}
+
+export async function smartEnhanceScannedPage(
+  page: ScannedPage,
+  options?: { mode?: 'auto' | 'enhance'; preserveFilter?: boolean }
+): Promise<SmartEnhancementResult> {
+  const img = await loadImage(page.originalDataUrl);
+  const profile = detectDocumentProfile(img, page.corners, page.cardRole);
+  return analyzeSmartDocumentEnhancements(img, page.corners, profile, {
+    mode: options?.mode ?? 'enhance',
+    preserveFilter: options?.preserveFilter ? page.enhancements.filter : undefined,
+  });
 }
 
 function isFullFrame(corners: QuadCorners): boolean {
@@ -1655,21 +1888,22 @@ function estimateIlluminationField(
       }
 
       const gIdx = gy * gw + gx;
-      gridR[gIdx] = Math.max(76, bestR);
-      gridG[gIdx] = Math.max(76, bestG);
-      gridB[gIdx] = Math.max(76, bestB);
+      gridR[gIdx] = Math.max(52, bestR);
+      gridG[gIdx] = Math.max(52, bestG);
+      gridB[gIdx] = Math.max(52, bestB);
     }
   }
 
-  const smooth = (arr: Float32Array) => {
+  // Pass 1: compact 3x3 morphological dilation+mean bridges thin dark text/lines without bleeding bright surroundings into shadows
+  const smoothPass = (arr: Float32Array, radius: number, maxWeight: number) => {
     const tmp = new Float32Array(arr.length);
     for (let gy = 0; gy < gh; gy++) {
       for (let gx = 0; gx < gw; gx++) {
         let maxVal = 0;
         let sum = 0;
         let cnt = 0;
-        for (let dy = -2; dy <= 2; dy++) {
-          for (let dx = -2; dx <= 2; dx++) {
+        for (let dy = -radius; dy <= radius; dy++) {
+          for (let dx = -radius; dx <= radius; dx++) {
             const ny = Math.max(0, Math.min(gh - 1, gy + dy));
             const nx = Math.max(0, Math.min(gw - 1, gx + dx));
             const v = arr[ny * gw + nx];
@@ -1678,15 +1912,15 @@ function estimateIlluminationField(
             cnt++;
           }
         }
-        tmp[gy * gw + gx] = maxVal * 0.42 + (sum / cnt) * 0.58;
+        tmp[gy * gw + gx] = maxVal * maxWeight + (sum / cnt) * (1 - maxWeight);
       }
     }
     return tmp;
   };
 
-  const sR = smooth(smooth(gridR));
-  const sG = smooth(smooth(gridG));
-  const sB = smooth(smooth(gridB));
+  const sR = smoothPass(smoothPass(gridR, 1, 0.52), 2, 0.14);
+  const sG = smoothPass(smoothPass(gridG, 1, 0.52), 2, 0.14);
+  const sB = smoothPass(smoothPass(gridB, 1, 0.52), 2, 0.14);
 
   const bgR = new Float32Array(w * h);
   const bgG = new Float32Array(w * h);
@@ -1802,24 +2036,52 @@ function applyEnhancements(canvas: HTMLCanvasElement, settings: EnhancementSetti
     let g = data[p + 1];
     let b = data[p + 2];
 
-    // 1. Chroma-safe shadow removal / paper illumination normalization
+    // 1. Chroma-safe shadow removal / paper illumination normalization with deep-shadow boost & ink preservation
     if (bgField && shadowAmt > 0.02) {
-      const nr = Math.min(255, (r / bgField.bgR[i]) * 255);
-      const ng = Math.min(255, (g / bgField.bgG[i]) * 255);
-      const nb = Math.min(255, (b / bgField.bgB[i]) * 255);
+      const bgR = bgField.bgR[i];
+      const bgG = bgField.bgG[i];
+      const bgB = bgField.bgB[i];
+      const nr = Math.min(255, (r / bgR) * 255);
+      const ng = Math.min(255, (g / bgG) * 255);
+      const nb = Math.min(255, (b / bgB) * 255);
+
+      const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+      const origLum = 0.299 * r + 0.587 * g + 0.114 * b;
 
       // Protect rich ink/stamps/ID photo tones while lifting shadowed paper cleanly
       const maxC = Math.max(r, g, b);
       const minC = Math.min(r, g, b);
       const chromaRatio = (maxC - minC) / 255;
-      const effectiveShadow =
+      const baseShadow =
         filter === 'original'
           ? shadowAmt * Math.max(0.38, 1 - chromaRatio * 0.72)
           : shadowAmt;
 
-      r = r * (1 - effectiveShadow) + nr * effectiveShadow;
-      g = g * (1 - effectiveShadow) + ng * effectiveShadow;
-      b = b * (1 - effectiveShadow) + nb * effectiveShadow;
+      // Inside genuine dark shadows (bgLum < 210), push paper lift closer to 100% so shadows don't stay muddy gray
+      const shadowDepth = Math.max(0, (210 - bgLum) / 140);
+      const effectiveShadow =
+        shadowDepth > 0 && shadowAmt > 0.2
+          ? Math.min(1, baseShadow + (1 - baseShadow) * Math.min(0.88, shadowDepth * shadowAmt * 1.15))
+          : baseShadow;
+
+      let outR = r * (1 - effectiveShadow) + nr * effectiveShadow;
+      let outG = g * (1 - effectiveShadow) + ng * effectiveShadow;
+      let outB = b * (1 - effectiveShadow) + nb * effectiveShadow;
+
+      // Restore crisp dark ink contrast inside shadowed zones so text isn't washed gray by division
+      const relToPaper = origLum / Math.max(1, bgLum);
+      if (shadowAmt > 0.15 && bgLum < 205 && relToPaper < 0.76) {
+        const inkWeight = Math.min(1, (0.76 - relToPaper) / 0.42);
+        const depthPenalty = Math.min(1, (205 - bgLum) / 120);
+        const inkPull = 1 - shadowAmt * inkWeight * depthPenalty * 0.55;
+        outR *= inkPull;
+        outG *= inkPull;
+        outB *= inkPull;
+      }
+
+      r = outR;
+      g = outG;
+      b = outB;
     }
 
     // 2. Glare / flash hotspot recovery

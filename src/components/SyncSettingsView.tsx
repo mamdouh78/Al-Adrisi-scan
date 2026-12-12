@@ -19,7 +19,10 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { FIREBASE_AUTHORIZED_DOMAINS_URL } from '../utils/googleDriveSync';
+import {
+  FIREBASE_AUTHORIZED_DOMAINS_URL,
+  GOOGLE_OAUTH_CONSENT_URL,
+} from '../utils/googleDriveSync';
 import { openExternalUrl } from '../utils/nativeBridge';
 import {
   CompressionLevel,
@@ -43,6 +46,7 @@ interface SyncSettingsViewProps {
   authError: string | null;
   onUpdateSettings: (updater: (prev: SyncSettings) => SyncSettings) => void;
   onSignInGoogle: () => Promise<void>;
+  onAuthorizeDrive?: () => Promise<void>;
   onStartDemoSync: () => Promise<void>;
   onSignOut: () => void;
   onUploadSingleDoc: (docId: string) => Promise<void>;
@@ -63,6 +67,7 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
   authError,
   onUpdateSettings,
   onSignInGoogle,
+  onAuthorizeDrive,
   onStartDemoSync,
   onSignOut,
   onUploadSingleDoc,
@@ -211,7 +216,7 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                 <button
                   type="button"
                   disabled={isSigningInGoogle}
-                  onClick={onSignInGoogle}
+                  onClick={() => void (onAuthorizeDrive ?? onSignInGoogle)()}
                   className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   {isSigningInGoogle ? (
@@ -298,6 +303,27 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                 <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                 <span className="leading-relaxed">{authError}</span>
               </div>
+              {(authError.includes('403') || /access_denied/i.test(authError)) && (
+                <div className="pt-2 border-t border-amber-200/80 space-y-2">
+                  <p className="text-[11px] text-amber-900 leading-relaxed">
+                    {lang === 'ar'
+                      ? 'لحل الخطأ 403: افتح شاشة موافقة OAuth لمشروع iscan-517510 واضغط Publish App أو أضف بريدك في Test users، أو أدخل Client ID خاص بك في الإعدادات المتقدمة بالأسفل.'
+                      : 'To fix 403 access_denied: open Google Cloud OAuth Consent Screen for iscan-517510 and click Publish App or add your Gmail under Test users.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => openExternalUrl(GOOGLE_OAUTH_CONSENT_URL)}
+                    className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>
+                      {lang === 'ar'
+                        ? 'فتح شاشة موافقة OAuth (Publish App / Test users)'
+                        : 'Open OAuth Consent Screen'}
+                    </span>
+                  </button>
+                </div>
+              )}
               {(/authorized\s*domains|unauthorized/i.test(authError) ||
                 authError.includes('نطاق الموقع')) && (
                 <div className="pt-2 border-t border-amber-200/80 space-y-2">

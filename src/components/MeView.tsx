@@ -28,7 +28,10 @@ import {
   ThumbsUp,
   User,
 } from 'lucide-react';
-import { FIREBASE_AUTHORIZED_DOMAINS_URL } from '../utils/googleDriveSync';
+import {
+  FIREBASE_AUTHORIZED_DOMAINS_URL,
+  GOOGLE_OAUTH_CONSENT_URL,
+} from '../utils/googleDriveSync';
 import type { UpdateCheckState } from '../hooks/useAppUpdaterAndInstall';
 import rafiqIconUrl from '../assets/images/rafiq_quran_icon_1796767379946.jpg';
 import {
@@ -80,6 +83,7 @@ interface MeViewProps {
   onSyncAllQueued: () => Promise<void>;
   onStartDemoSync: () => Promise<void>;
   onSignInGoogle: () => Promise<void>;
+  onAuthorizeDrive?: () => Promise<void>;
   isSigningInGoogle?: boolean;
   authError?: string | null;
   onOpenCapture: () => void;
@@ -123,6 +127,7 @@ export const MeView: React.FC<MeViewProps> = ({
   onSyncAllQueued,
   onStartDemoSync,
   onSignInGoogle,
+  onAuthorizeDrive,
   isSigningInGoogle = false,
   authError = null,
   onOpenCapture,
@@ -392,12 +397,46 @@ export const MeView: React.FC<MeViewProps> = ({
           </div>
         )}
 
+        {user && !user.isDemo && !user.driveAuthorized && (
+          <div className="relative mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/10 border border-white/15 px-3 py-2 text-xs text-teal-50">
+            <span>
+              {isRtl
+                ? 'تم تسجيل الدخول بالحساب · لرفع الملفات تلقائياً فعّل تصريح Drive'
+                : 'Signed in · Authorize Drive for cloud uploads'}
+            </span>
+            <button
+              type="button"
+              disabled={isSigningInGoogle}
+              onClick={() => void (onAuthorizeDrive ?? onSignInGoogle)()}
+              className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-bold cursor-pointer"
+            >
+              {isRtl ? 'تفعيل Google Drive' : 'Authorize Drive'}
+            </button>
+          </div>
+        )}
+
         {!user && authError && (
           <div className="relative mt-3 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs space-y-2">
             <div className="flex items-start gap-2">
               <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
               <span className="leading-relaxed">{authError}</span>
             </div>
+            {(authError.includes('403') || /access_denied/i.test(authError)) && (
+              <div className="pt-1.5 border-t border-amber-200 flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => openExternalUrl(GOOGLE_OAUTH_CONSENT_URL)}
+                  className="min-h-[32px] px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>
+                    {isRtl
+                      ? 'فتح شاشة موافقة OAuth (Publish App / Test users)'
+                      : 'Open OAuth Consent Screen'}
+                  </span>
+                </button>
+              </div>
+            )}
             {(/authorized\s*domains|unauthorized/i.test(authError) ||
               authError.includes('نطاق الموقع')) && (
               <div className="pt-1.5 border-t border-amber-200 flex flex-wrap items-center gap-1.5">

@@ -34,13 +34,14 @@ import {
 } from './types';
 import { translations } from './i18n/translations';
 import {
+  analyzeSmartDocumentEnhancements,
   autoDetectDocumentCorners,
-  buildSmartAutoEnhancements,
   DEFAULT_CORNERS,
   DEFAULT_ENHANCEMENTS,
   detectDocumentProfile,
   loadImage,
   processPagePipeline,
+  smartEnhanceScannedPage,
 } from './utils/imageProcessing';
 import { detectDocumentCornersWithAI } from './utils/aiEdgeDetect';
 import { generateSampleDocument, generateSampleIdCard } from './utils/sampleGenerator';
@@ -73,7 +74,9 @@ import { useAppUpdaterAndInstall } from './hooks/useAppUpdaterAndInstall';
 import { BrandLogo } from './components/BrandLogo';
 import {
   auth,
+  FIREBASE_OAUTH_CLIENT_ID,
   saveSyncedDocMetadata,
+  setFirestoreNetworkEnabled,
   testFirestoreConnection,
   upsertUserProfile,
 } from './firebase';
@@ -87,12 +90,14 @@ import {
   extractTokensFromAuthCallbackUrl,
   formatGoogleAuthError,
   getInMemoryToken,
+  GOOGLE_OAUTH_CONSENT_URL,
   launchHostedMobileAuthIfAvailable,
   loadSyncSettings,
   runWebMobileAuthRelay,
   saveSyncSettings,
   signInWithGoogleCredentialTokens,
   signInWithGoogleFirebase,
+  signInWithGoogleOAuth,
   signOutGoogleSession,
   subscribeGoogleAuthState,
   uploadDocumentToDrive,
@@ -395,16 +400,15 @@ export default function App() {
     };
   }, []);
 
-  // Validate Firestore connectivity and subscribe to Google Auth state
+  // Subscribe to Google Auth state
   useEffect(() => {
-    void testFirestoreConnection();
     const unsubscribe = subscribeGoogleAuthState(
       (profile) => {
         setGoogleUser((prev) => {
           if (prev?.isDemo) return prev;
           return profile;
         });
-        if (auth.currentUser) {
+        if (auth.currentUser && effectiveOnlineRef.current) {
           void upsertUserProfile(auth.currentUser).catch(() => {});
         }
       },
@@ -424,6 +428,16 @@ export default function App() {
   }, []);
 
   const effectiveOnline = isOnline && !syncSettings.simulatedOffline;
+  const effectiveOnlineRef = useRef<boolean>(effectiveOnline);
+  effectiveOnlineRef.current = effectiveOnline;
+
+  useEffect(() => {
+    if (!effectiveOnline) {
+      void setFirestoreNetworkEnabled(false);
+      return;
+    }
+    void testFirestoreConnection();
+  }, [effectiveOnline]);
 
   const uploadSingleDoc = useCallback(
     async (docId: string) => {
@@ -581,62 +595,90 @@ export default function App() {
     return () => window.removeEventListener('idrisi-native-auth', onNativeAuth);
   }, [completeNativeAuthCallback]);
 
-  const handleSignInGoogle = useCallback(async () => {
-    setAuthError(null);
-    setIsSigningInGoogle(true);
-    try {
-      if (isCapacitorNative()) {
-        const relayLaunched = await launchHostedMobileAuthIfAvailable();
-        if (relayLaunched) {
-          const onResume = () => {
-            if (document.visibilityState === 'visible') {
-              document.removeEventListener('visibilitychange', onResume);
-              setTimeout(() => {
-                const pending = consumePendingAndroidAuthUrl();
-                if (pending) {
-                  void completeNativeAuthCallback(pending);
-                } else {
-                  setIsSigningInGoogle(false);
-                }
-              }, 1200);
-            }
-          };
-          document.addEventListener('visibilitychange', onResume);
+  const handleSignInGoogle = useCallback(
+    async (includeDriveScope = false) => {
+      setAuthError(null);
+      setIsSigningInGoogle(true);
+      try {
+        const customClientId = syncSettingsRef.current.googleClientId.trim();
+        const hasCustomClientId =
+          Boolean(customClientId) && customClientId !== FIREBASE_OAUTH_CLIENT_ID;
+
+        if (includeDriveScope && hasCustomClientId && !isCapacitorNative()) {
+          const profile = await signInWithGoogleOAuth(customClientId);
+          const folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, false);
+          setGoogleUser(profile);
+          updateSyncSettings((prev) => ({
+            ...prev,
+            demoMode: false,
+            driveFolderId: folderId,
+          }));
+          showNotice(
+            lang === 'ar'
+              ? `مرحباً ${profile.name} — تم ربط حساب Google و Drive بنجاح`
+              : `Welcome ${profile.name} — Google Account & Drive connected`
+          );
           return;
         }
-      }
 
-      const profile = await signInWithGoogleFirebase();
-      let folderId: string | undefined;
-      if (getInMemoryToken()) {
-        folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, false);
-        if (auth.currentUser) {
-          await upsertUserProfile(auth.currentUser, folderId);
+        if (isCapacitorNative()) {
+          const relayLaunched = await launchHostedMobileAuthIfAvailable(includeDriveScope);
+          if (relayLaunched) {
+            const onResume = () => {
+              if (document.visibilityState === 'visible') {
+                document.removeEventListener('visibilitychange', onResume);
+                setTimeout(() => {
+                  const pending = consumePendingAndroidAuthUrl();
+                  if (pending) {
+                    void completeNativeAuthCallback(pending);
+                  } else {
+                    setIsSigningInGoogle(false);
+                  }
+                }, 1200);
+              }
+            };
+            document.addEventListener('visibilitychange', onResume);
+            return;
+          }
+        }
+
+        const profile = await signInWithGoogleFirebase(includeDriveScope);
+        let folderId: string | undefined;
+        if (getInMemoryToken()) {
+          folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, false);
+          if (auth.currentUser) {
+            await upsertUserProfile(auth.currentUser, folderId);
+          }
+        } else if (auth.currentUser) {
+          await upsertUserProfile(auth.currentUser);
+        }
+        setGoogleUser(profile);
+        updateSyncSettings((prev) => ({
+          ...prev,
+          demoMode: false,
+          ...(folderId ? { driveFolderId: folderId } : {}),
+        }));
+        showNotice(
+          lang === 'ar'
+            ? includeDriveScope
+              ? `مرحباً ${profile.name} — تم ربط Google Drive بنجاح`
+              : `مرحباً ${profile.name} — تم تسجيل الدخول بحساب Google بنجاح`
+            : `Welcome ${profile.name} — Google Account connected`
+        );
+      } catch (err: unknown) {
+        const formatted = formatGoogleAuthError(err, lang);
+        setAuthError(formatted);
+        showNotice(formatted);
+      } finally {
+        if (!isCapacitorNative()) {
+          setIsSigningInGoogle(false);
+        } else {
+          setTimeout(() => setIsSigningInGoogle(false), 450);
         }
       }
-      setGoogleUser(profile);
-      updateSyncSettings((prev) => ({
-        ...prev,
-        demoMode: false,
-        ...(folderId ? { driveFolderId: folderId } : {}),
-      }));
-      showNotice(
-        lang === 'ar'
-          ? `مرحباً ${profile.name} — تم تسجيل الدخول بحساب Google بنجاح`
-          : `Welcome ${profile.name} — Google Account connected`
-      );
-    } catch (err: unknown) {
-      const formatted = formatGoogleAuthError(err, lang);
-      setAuthError(formatted);
-      showNotice(formatted);
-    } finally {
-      if (!isCapacitorNative()) {
-        setIsSigningInGoogle(false);
-      } else {
-        setTimeout(() => setIsSigningInGoogle(false), 450);
-      }
-    }
-  }, [completeNativeAuthCallback, lang, showNotice, updateSyncSettings]);
+    },
+    [completeNativeAuthCallback, lang, showNotice, updateSyncSettings]
+  );
 
   const handleStartDemoSync = useCallback(async () => {
     setAuthError(null);
@@ -886,8 +928,11 @@ export default function App() {
 
       const cardRole = opts?.cardRole ?? 'none';
       const detectedProfile = detectDocumentProfile(img, corners, cardRole);
+      const analyzed = analyzeSmartDocumentEnhancements(img, corners, detectedProfile, {
+        mode: 'auto',
+      });
       const smartEnhancements: EnhancementSettings = {
-        ...buildSmartAutoEnhancements(detectedProfile),
+        ...analyzed.enhancements,
         ...opts?.defaultEnhancements,
       };
       const snapshotCorners: QuadCorners = [
@@ -1391,7 +1436,9 @@ export default function App() {
           const img = await loadImage(current.originalDataUrl);
           targetCorners = autoDetectDocumentCorners(img);
           targetProfile = detectDocumentProfile(img, targetCorners, current.cardRole);
-          targetEnhancements = buildSmartAutoEnhancements(targetProfile);
+          targetEnhancements = analyzeSmartDocumentEnhancements(img, targetCorners, targetProfile, {
+            mode: 'auto',
+          }).enhancements;
           targetEdgeSource = 'local';
         } catch {
           targetCorners = DEFAULT_CORNERS;
@@ -1427,6 +1474,59 @@ export default function App() {
       showNotice(isRtl ? 'تمت استعادة الإعداد التلقائي الذكي' : 'Restored smart auto settings');
     },
     [isRtl, recordPageSnapshot, scheduleReprocess, showNotice]
+  );
+
+  const handleSmartEnhancePage = useCallback(
+    async (id?: string) => {
+      const targetId = id ?? activePageId ?? pagesRef.current[0]?.id;
+      if (!targetId) return;
+      const current = pagesRef.current.find((p) => p.id === targetId);
+      if (!current) return;
+
+      recordPageSnapshot(targetId);
+      setProcessingId(targetId);
+      try {
+        const result = await smartEnhanceScannedPage(current, {
+          mode: 'enhance',
+          preserveFilter: true,
+        });
+        const nextPage: ScannedPage = {
+          ...current,
+          enhancements: { ...result.enhancements },
+        };
+        const processed = await processPagePipeline(nextPage);
+        const finalized: ScannedPage = {
+          ...nextPage,
+          processedDataUrl: processed.dataUrl,
+          processedWidth: processed.width,
+          processedHeight: processed.height,
+        };
+        setPages((prev) => prev.map((p) => (p.id === targetId ? finalized : p)));
+
+        const bStr =
+          result.enhancements.brightness >= 0
+            ? `+${result.enhancements.brightness}`
+            : `${result.enhancements.brightness}`;
+        const cStr =
+          result.enhancements.contrast >= 0
+            ? `+${result.enhancements.contrast}`
+            : `${result.enhancements.contrast}`;
+        showNotice(
+          isRtl
+            ? `تم تطبيق التحسين الذكي للسطوع والتباين وإزالة الظلال (الظلال ${result.enhancements.shadowRemoval}% · سطوع ${bStr} · تباين ${cStr})`
+            : `Smart brightness, contrast & shadow fix applied (Shadow ${result.enhancements.shadowRemoval}% · Brightness ${bStr} · Contrast ${cStr})`
+        );
+      } catch {
+        showNotice(
+          isRtl
+            ? 'تعذّر تحليل الإضاءة تلقائياً، يمكنك التعديل من أشرطة التحسين'
+            : 'Could not auto-analyze lighting; adjust sliders manually'
+        );
+      } finally {
+        setProcessingId((curr) => (curr === targetId ? null : curr));
+      }
+    },
+    [activePageId, isRtl, recordPageSnapshot, showNotice]
   );
 
   const handleRotatePage = useCallback(
@@ -1893,17 +1993,7 @@ export default function App() {
           if (!targetPage) {
             askCaptureFirst();
           } else {
-            handleUpdatePage(targetPage.id, (prev) => ({
-              ...prev,
-              enhancements: {
-                filter: 'enhanced_color',
-                shadowRemoval: 85,
-                glareReduction: 35,
-                brightness: 6,
-                contrast: 16,
-                sharpness: 38,
-              },
-            }));
+            void handleSmartEnhancePage(targetPage.id);
             setEditorSubTabIntent('clean');
             openWorkspace('edit');
           }
@@ -1989,7 +2079,7 @@ export default function App() {
           break;
       }
     },
-    [activePageId, handleConfigurePinLock, handleStartNewScanBatch, handleUpdatePage, isRtl, openWorkspace, showNotice]
+    [activePageId, handleConfigurePinLock, handleSmartEnhancePage, handleStartNewScanBatch, handleUpdatePage, isRtl, openWorkspace, showNotice]
   );
 
   const syncPrintOverride = useCallback((items: { title: string; url: string }[]) => {
@@ -2299,8 +2389,22 @@ export default function App() {
     new URLSearchParams(window.location.search).get('mobile_auth') === '1';
 
   if (isMobileAuthRelay) {
-    const returnScheme =
-      new URLSearchParams(window.location.search).get('return_scheme') || 'alidrisiscan';
+    const relayParams = new URLSearchParams(window.location.search);
+    const returnScheme = relayParams.get('return_scheme') || 'alidrisiscan';
+    const defaultIncludeDrive = relayParams.get('include_drive') === '1';
+    const handleRelaySignIn = async (withDrive: boolean) => {
+      setRelayError(null);
+      setRelayBusy(true);
+      try {
+        const callbackUrl = await runWebMobileAuthRelay(returnScheme, withDrive);
+        setRelayDeepLinkUrl(callbackUrl);
+        window.location.href = callbackUrl;
+      } catch (err: unknown) {
+        setRelayError(formatGoogleAuthError(err, lang));
+      } finally {
+        setRelayBusy(false);
+      }
+    };
     return (
       <div className="min-h-screen bg-[#0B253C] text-white flex items-center justify-center p-6">
         <div className="w-full max-w-md rounded-3xl bg-white text-slate-900 p-6 shadow-xl space-y-4 text-center">
@@ -2317,8 +2421,20 @@ export default function App() {
           </p>
 
           {relayError && (
-            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs">
-              {relayError}
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs space-y-2 text-start">
+              <p className="leading-relaxed">{relayError}</p>
+              {(relayError.includes('403') || /access_denied/i.test(relayError)) && (
+                <a
+                  href={GOOGLE_OAUTH_CONSENT_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px]"
+                >
+                  {isRtl
+                    ? 'فتح شاشة موافقة OAuth (Publish App / Test users)'
+                    : 'Open OAuth Consent Screen'}
+                </a>
+              )}
             </div>
           )}
 
@@ -2330,34 +2446,38 @@ export default function App() {
               <span>{isRtl ? 'العودة الآن إلى الإدريسي سكان' : 'Return to Al-Idrisi Scan'}</span>
             </a>
           ) : (
-            <button
-              type="button"
-              disabled={relayBusy}
-              onClick={async () => {
-                setRelayError(null);
-                setRelayBusy(true);
-                try {
-                  const callbackUrl = await runWebMobileAuthRelay(returnScheme);
-                  setRelayDeepLinkUrl(callbackUrl);
-                  window.location.href = callbackUrl;
-                } catch (err: unknown) {
-                  setRelayError(formatGoogleAuthError(err, lang));
-                } finally {
-                  setRelayBusy(false);
-                }
-              }}
-              className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-600 disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <span>
-                {relayBusy
-                  ? isRtl
-                    ? 'جاري الاتصال بـ Google...'
-                    : 'Connecting to Google...'
-                  : isRtl
-                    ? 'متابعة تسجيل الدخول بحساب Google'
-                    : 'Continue with Google'}
-              </span>
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={relayBusy}
+                onClick={() => void handleRelaySignIn(defaultIncludeDrive)}
+                className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-600 disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <span>
+                  {relayBusy
+                    ? isRtl
+                      ? 'جاري الاتصال بـ Google...'
+                      : 'Connecting to Google...'
+                    : isRtl
+                      ? defaultIncludeDrive
+                        ? 'منح صلاحية Google Drive'
+                        : 'متابعة تسجيل الدخول بحساب Google'
+                      : defaultIncludeDrive
+                        ? 'Authorize Google Drive'
+                        : 'Continue with Google'}
+                </span>
+              </button>
+              {defaultIncludeDrive && (
+                <button
+                  type="button"
+                  disabled={relayBusy}
+                  onClick={() => void handleRelaySignIn(false)}
+                  className="w-full min-h-[40px] px-4 py-2 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 disabled:opacity-60 text-slate-800 text-xs font-semibold cursor-pointer"
+                >
+                  {isRtl ? 'الدخول بالحساب فقط (بدون Drive)' : 'Basic Sign-In (Without Drive)'}
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -2696,7 +2816,8 @@ export default function App() {
             onOpenSyncSettings={() => openWorkspace('sync-settings')}
             onSyncAllQueued={syncAllQueued}
             onStartDemoSync={handleStartDemoSync}
-            onSignInGoogle={handleSignInGoogle}
+            onSignInGoogle={() => handleSignInGoogle(false)}
+            onAuthorizeDrive={() => handleSignInGoogle(true)}
             isSigningInGoogle={isSigningInGoogle}
             authError={authError}
             onOpenCapture={() => handleStartNewScanBatch('single')}
@@ -2784,6 +2905,7 @@ export default function App() {
             onRotatePage={handleRotatePage}
             onUndoPage={handleUndoPage}
             onResetPageToAuto={handleResetPageToAuto}
+            onSmartEnhancePage={handleSmartEnhancePage}
             onRecordSnapshot={recordPageSnapshot}
             onDeletePage={handleDeletePage}
             onMovePage={handleMovePage}
@@ -2873,6 +2995,7 @@ export default function App() {
             onRotatePage={handleRotatePage}
             onUndoPage={handleUndoPage}
             onResetPageToAuto={handleResetPageToAuto}
+            onSmartEnhancePage={handleSmartEnhancePage}
             onRecordSnapshot={recordPageSnapshot}
             onAssignCardRole={handleAssignCardRole}
             onApplyEnhancementsToAll={handleApplyEnhancementsToAll}
@@ -2966,7 +3089,8 @@ export default function App() {
               setAuthError(null);
               updateSyncSettings(updater);
             }}
-            onSignInGoogle={handleSignInGoogle}
+            onSignInGoogle={() => handleSignInGoogle(false)}
+            onAuthorizeDrive={() => handleSignInGoogle(true)}
             onStartDemoSync={handleStartDemoSync}
             onSignOut={handleSignOut}
             onUploadSingleDoc={uploadSingleDoc}

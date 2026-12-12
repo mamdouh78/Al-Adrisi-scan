@@ -12,8 +12,15 @@ if (!fs.existsSync(androidDir)) {
   process.exit(1);
 }
 
+const rootGoogleServices = path.join(rootDir, 'google-services.json');
+const targetGoogleServices = path.join(androidDir, 'app', 'google-services.json');
+if (fs.existsSync(rootGoogleServices)) {
+  fs.copyFileSync(rootGoogleServices, targetGoogleServices);
+  console.log('Copied google-services.json to android/app/');
+}
+
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'));
-const rawVersion = String(pkg.version || '1.7.4').replace(/^v/, '');
+const rawVersion = String(pkg.version || '1.7.5').replace(/^v/, '');
 const [maj = 1, min = 7, pat = 0] = rawVersion.split('.').map((n) => parseInt(n, 10) || 0);
 const versionCode = maj * 10000 + min * 100 + pat;
 
@@ -171,12 +178,12 @@ const mainActivityDir = path.join(
   'main',
   'java',
   'com',
-  'alidrisi',
-  'scan'
+  'elidrise',
+  'iscan'
 );
 fs.mkdirSync(mainActivityDir, { recursive: true });
 const mainActivityPath = path.join(mainActivityDir, 'MainActivity.java');
-const mainActivityJava = `package com.alidrisi.scan;
+const mainActivityJava = `package com.elidrise.iscan;
 
 import android.app.Dialog;
 import android.content.ContentResolver;

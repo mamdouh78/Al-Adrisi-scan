@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.7.4",
+  "version": "1.7.6",
   "description": "الإدريسي سكان - ماسح ضوئي ذكي للمستندات والبطاقات الشخصية مع تنسيق A4 وتصدير PDF و Word",
   "author": "Eng. Mamdouh Idris",
   "type": "module",
@@ -57,18 +57,21 @@
     "vite-plugin-pwa": "^2.0.0"
   },
   "build": {
-    "appId": "com.alidrisi.scan",
-    "productName": "الإدريسي سكان",
+    "appId": "com.elidrise.iscan",
+    "productName": "iSCAN",
     "compression": "maximum",
     "directories": {
-      "output": "dist-desktop"
+      "output": "dist-desktop",
+      "buildResources": "build"
     },
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "desktop-assets/**/*",
       "package.json"
     ],
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -82,7 +85,9 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "differentialPackage": false,
-      "deleteAppDataOnUninstall": false
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
     }
   }
 }

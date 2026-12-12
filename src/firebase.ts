@@ -2,11 +2,14 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, User } from 'firebase/auth';
 import {
   collection,
+  disableNetwork,
   doc,
+  enableNetwork,
   getDoc,
   getDocFromServer,
   getDocs,
   getFirestore,
+  initializeFirestore,
   limit,
   query,
   serverTimestamp,
@@ -19,8 +22,29 @@ import { SavedDocumentRecord } from './types';
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+function createFirestoreInstance() {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+        ignoreUndefinedProperties: true,
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createFirestoreInstance();
 export const FIREBASE_OAUTH_CLIENT_ID = firebaseConfig.oAuthClientId || '';
+
+export const basicGoogleProvider = new GoogleAuthProvider();
+basicGoogleProvider.setCustomParameters({
+  prompt: 'select_account',
+});
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope('https://www.googleapis.com/auth/drive.file');
@@ -80,16 +104,49 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export async function setFirestoreNetworkEnabled(enabled: boolean): Promise<void> {
+  try {
+    if (enabled) {
+      await enableNetwork(db);
+    } else {
+      await disableNetwork(db);
+    }
+  } catch {
+    // Ignore transient network toggle errors
+  }
+}
+
 export async function testFirestoreConnection(): Promise<void> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    await setFirestoreNetworkEnabled(false);
     return;
   }
+
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await setFirestoreNetworkEnabled(true);
+    const timeoutPromise = new Promise<'timeout'>((resolve) => {
+      timeoutId = setTimeout(() => resolve('timeout'), 7500);
+    });
+    const result = await Promise.race([
+      getDocFromServer(doc(db, 'test', 'connection')).then(() => 'ok' as const),
+      timeoutPromise,
+    ]);
+    if (result === 'timeout') {
+      await setFirestoreNetworkEnabled(false);
+    }
   } catch (error) {
-    // If client is offline or connection unavailable, Firestore operates in offline mode
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('Firestore operating in offline mode.');
+    if (
+      error instanceof Error &&
+      (error.message.includes('the client is offline') ||
+        error.message.includes('unavailable') ||
+        error.message.includes('Failed to get document from server'))
+    ) {
+      await setFirestoreNetworkEnabled(false);
+    }
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
     }
   }
 }
@@ -100,6 +157,9 @@ function isValidFirestoreId(id: string): boolean {
 
 export async function upsertUserProfile(user: User, driveFolderId?: string): Promise<void> {
   if (!user.uid || !isValidFirestoreId(user.uid) || !user.emailVerified) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  await setFirestoreNetworkEnabled(true);
+
   const userPath = `users/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
 
@@ -140,6 +200,8 @@ export async function saveSyncedDocMetadata(
 ): Promise<void> {
   if (!uid || !isValidFirestoreId(uid) || !isValidFirestoreId(record.id)) return;
   if (!auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  await setFirestoreNetworkEnabled(true);
 
   const docPath = `users/${uid}/syncedDocs/${record.id}`;
   const docRef = doc(db, 'users', uid, 'syncedDocs', record.id);
@@ -187,6 +249,8 @@ export async function saveSyncedDocMetadata(
 export async function fetchUserSyncedDocsCount(uid: string): Promise<number> {
   if (!uid || !isValidFirestoreId(uid)) return 0;
   if (!auth.currentUser || auth.currentUser.uid !== uid) return 0;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return 0;
+  await setFirestoreNetworkEnabled(true);
 
   const listPath = `users/${uid}/syncedDocs`;
   try {

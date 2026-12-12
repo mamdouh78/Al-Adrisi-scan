@@ -61,10 +61,18 @@ jobs:
         with:
           files: dist-desktop/*.exe
 
+      - name: Read app version
+        id: pkg
+        shell: bash
+        run: echo "ver=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
       - name: Update rolling latest GitHub Release
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
+          name: "Al-Idrisi Scan v${{ steps.pkg.outputs.ver }}"
+          prerelease: false
+          make_latest: true
           files: dist-desktop/*.exe
           fail_on_unmatched_files: false

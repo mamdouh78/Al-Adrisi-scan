@@ -3,8 +3,8 @@ import type { CapacitorConfig } from '@capacitor/cli';
 const liveServerUrl = process.env.CAPACITOR_SERVER_URL?.trim();
 
 const config: CapacitorConfig = {
-  appId: 'com.alidrisi.scan',
-  appName: 'الإدريسي سكان',
+  appId: 'com.elidrise.iscan',
+  appName: 'iSCAN',
   webDir: 'dist',
   android: {
     allowMixedContent: true,
@@ -28,6 +28,7 @@ const config: CapacitorConfig = {
       }
     : {
         androidScheme: 'https',
+        hostname: 'iscan-517510.firebaseapp.com',
         allowNavigation: [
           'accounts.google.com',
           'apis.google.com',

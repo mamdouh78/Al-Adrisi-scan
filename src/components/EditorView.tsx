@@ -45,6 +45,7 @@ import {
   FULL_CORNERS,
   loadImage,
   processPagePipeline,
+  smartEnhanceScannedPage,
 } from '../utils/imageProcessing';
 import { detectDocumentCornersWithAI } from '../utils/aiEdgeDetect';
 import { PerspectiveCropper } from './PerspectiveCropper';
@@ -71,6 +72,7 @@ interface EditorViewProps {
   onRotatePage: (id: string, delta?: 90 | -90) => void;
   onUndoPage?: (id: string) => void;
   onResetPageToAuto?: (id: string) => void | Promise<void>;
+  onSmartEnhancePage?: (id: string) => void | Promise<void>;
   onRecordSnapshot?: (id: string) => void;
   onAssignCardRole: (id: string, role: 'front' | 'back') => void;
   onApplyEnhancementsToAll?: (enhancements: EnhancementSettings) => void;
@@ -100,6 +102,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
   onRotatePage,
   onUndoPage,
   onResetPageToAuto,
+  onSmartEnhancePage,
   onRecordSnapshot,
   onAssignCardRole,
   onApplyEnhancementsToAll,
@@ -128,6 +131,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
   const [editingBatchName, setEditingBatchName] = useState(false);
   const [batchNameDraft, setBatchNameDraft] = useState('');
   const [resettingAuto, setResettingAuto] = useState(false);
+  const [smartEnhancing, setSmartEnhancing] = useState(false);
 
   const retouchOverlayRef = useRef<HTMLDivElement | null>(null);
   const liveCropTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -280,6 +284,28 @@ export const EditorView: React.FC<EditorViewProps> = ({
       strokes: [],
       edgeSource: prev.autoDefaults?.edgeSource ?? prev.edgeSource,
     }));
+  };
+
+  const handleSmartEnhance = async () => {
+    if (smartEnhancing) return;
+    setSmartEnhancing(true);
+    try {
+      if (onSmartEnhancePage) {
+        await onSmartEnhancePage(activePage.id);
+      } else {
+        const res = await smartEnhanceScannedPage(activePage, {
+          mode: 'enhance',
+          preserveFilter: true,
+        });
+        onUpdatePage(activePage.id, (prev) => ({
+          ...prev,
+          enhancements: res.enhancements,
+        }));
+      }
+      setShowOriginal(false);
+    } finally {
+      setSmartEnhancing(false);
+    }
   };
 
   const handleAutoDetect = async () => {
@@ -677,28 +703,53 @@ export const EditorView: React.FC<EditorViewProps> = ({
               )}
 
               {subTab !== 'perspective' && (
-                <button
-                  type="button"
-                  onClick={() => setShowOriginal((prev) => !prev)}
-                  onPointerDown={() => {}}
-                  title={lang === 'ar' ? 'مقارنة قبل / بعد (Space أو C)' : 'Compare Before / After (Space or C)'}
-                  className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    showOriginal
-                      ? 'bg-amber-500 text-slate-950 font-bold'
-                      : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
-                  }`}
-                >
-                  <Eye className="w-4 h-4" />
-                  <span>
-                    {showOriginal
-                      ? lang === 'ar'
-                        ? 'عرض النتيجة (بعد)'
-                        : 'Show After'
-                      : lang === 'ar'
-                        ? 'قبل / بعد'
-                        : 'Before / After'}
-                  </span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={smartEnhancing}
+                    onClick={() => void handleSmartEnhance()}
+                    title={
+                      lang === 'ar'
+                        ? 'تحسين ذكي لسطوع وتباين المستند وإزالة أي ظلال داكنة'
+                        : 'Smart brightness, contrast & dark shadow removal'
+                    }
+                    className="min-h-[40px] px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-600 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Sparkles className={`w-4 h-4 shrink-0 ${smartEnhancing ? 'animate-spin' : ''}`} />
+                    <span>
+                      {smartEnhancing
+                        ? lang === 'ar'
+                          ? 'جاري التحسين...'
+                          : 'Enhancing...'
+                        : lang === 'ar'
+                          ? 'تحسين ذكي للظلال'
+                          : 'Smart Fix'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowOriginal((prev) => !prev)}
+                    onPointerDown={() => {}}
+                    title={lang === 'ar' ? 'مقارنة قبل / بعد (Space أو C)' : 'Compare Before / After (Space or C)'}
+                    className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      showOriginal
+                        ? 'bg-amber-500 text-slate-950 font-bold'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                    }`}
+                  >
+                    <Eye className="w-4 h-4" />
+                    <span>
+                      {showOriginal
+                        ? lang === 'ar'
+                          ? 'عرض النتيجة (بعد)'
+                          : 'Show After'
+                        : lang === 'ar'
+                          ? 'قبل / بعد'
+                          : 'Before / After'}
+                    </span>
+                  </button>
+                </>
               )}
 
               <div className="inline-flex items-center rounded-xl bg-slate-100 p-0.5">
@@ -929,6 +980,35 @@ export const EditorView: React.FC<EditorViewProps> = ({
             {/* 2. Clean & Filters Tab */}
             {subTab === 'clean' && (
               <div className="space-y-4">
+                <button
+                  type="button"
+                  disabled={smartEnhancing}
+                  onClick={() => void handleSmartEnhance()}
+                  className="w-full min-h-[48px] px-3.5 py-2.5 rounded-2xl bg-gradient-to-l from-teal-700 to-teal-800 hover:from-teal-600 hover:to-teal-700 disabled:opacity-60 text-white text-start flex items-center justify-between gap-3 shadow-xs transition-all cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                      <Sparkles className={`w-5 h-5 text-amber-300 ${smartEnhancing ? 'animate-spin' : ''}`} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-bold truncate">
+                        {smartEnhancing
+                          ? lang === 'ar'
+                            ? 'جاري تحليل الإضاءة وإزالة الظلال...'
+                            : 'Analyzing lighting & removing shadows...'
+                          : lang === 'ar'
+                            ? 'تحسين ذكي للسطوع والتباين وإزالة الظلال'
+                            : 'Smart Brightness, Contrast & Shadow Removal'}
+                      </p>
+                      <p className="text-[11px] text-teal-100 truncate">
+                        {lang === 'ar'
+                          ? 'يحلل إضاءة المستند النشط تلقائياً لتبييض الظلال الداكنة وتوضيح النص'
+                          : 'Analyzes active page lighting to lift dark shadows & sharpen ink'}
+                      </p>
+                    </div>
+                  </div>
+                </button>
+
                 <div className="grid grid-cols-2 gap-2">
                   {filterOptions.map((opt) => (
                     <button
