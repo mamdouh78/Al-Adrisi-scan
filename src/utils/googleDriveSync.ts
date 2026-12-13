@@ -15,10 +15,16 @@ import {
 } from '../firebase';
 import { isNewerVersion } from '../config/appInfo';
 import { isCapacitorNative, loadApiBaseUrl } from '../config/apiBase';
-import { closeAndroidAuthPopup, openExternalUrl } from './nativeBridge';
+import {
+  closeAndroidAuthPopup,
+  openExternalUrl,
+  openNativeGoogleAuthDialog,
+} from './nativeBridge';
 import { GoogleUserProfile, SavedDocumentRecord, SyncSettings } from '../types';
 
 export const DRIVE_FOLDER_NAME = 'الإدريسي سكان';
+const DEFAULT_PUBLIC_WEB_CLIENT_ID =
+  '206730012940-hkfp405cmkglc7ua9up1t0258v89r3ru.apps.googleusercontent.com';
 const DRIVE_SCOPE =
   'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email';
 const SETTINGS_KEY = 'al_idrisi_sync_settings_v1';
@@ -354,6 +360,16 @@ export function formatGoogleAuthError(err: unknown, lang: 'ar' | 'en'): string {
       ? `تحقق من إعدادات OAuth في Google Cloud Console وإضافة رابط التطبيق وإعادة التوجيه لمشروع iscan-517510${detailSuffix}.`
       : `Verify OAuth client settings and authorized origins/redirect URIs in Google Cloud Console for iscan-517510${detailSuffix}.`;
   }
+  if (raw === 'NATIVE_AUTH_BRIDGE_MISSING') {
+    return lang === 'ar'
+      ? 'نسخة التطبيق الحالية لا تدعم نافذة تسجيل الدخول المباشرة. يرجى تحديث التطبيق إلى أحدث إصدار.'
+      : 'This app build does not support the native Google Sign-In dialog. Please update to the latest APK.';
+  }
+  if (lower.includes('disallowed_useragent')) {
+    return lang === 'ar'
+      ? 'رفضت Google فتح تسجيل الدخول داخل WebView (disallowed_useragent). تأكد من تحديث نسخة الأندرويد أو نشر رابط التطبيق المشترك.'
+      : 'Google rejected WebView sign-in (disallowed_useragent). Update the Android app or publish the hosted web relay.';
+  }
   if (code && raw) {
     return `${code}: ${raw}`;
   }
@@ -376,7 +392,7 @@ async function probeHostedRelayOrigin(origin: string, requireModernRelay: boolea
   const clean = origin.trim().replace(/\/+$/, '');
   if (!clean.startsWith('https://')) return false;
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 2000);
+  const timer = window.setTimeout(() => controller.abort(), 1400);
   try {
     const endpoint = requireModernRelay ? '/api/version' : '/api/health';
     const res = await fetch(`${clean}${endpoint}?_t=${Date.now()}`, {
@@ -491,6 +507,27 @@ export async function launchHostedMobileAuthIfAvailable(
     includeDriveScope ? '1' : '0'
   }`;
   return openExternalUrl(authRelayUrl);
+}
+
+export function buildNativeGoogleOAuthUrl(includeDriveScope = true): string {
+  const settings = loadSyncSettings();
+  const clientId = (settings.googleClientId || DEFAULT_PUBLIC_WEB_CLIENT_ID).trim();
+  const nonce = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: 'https://iscan-517510.firebaseapp.com/__/auth/handler',
+    response_type: 'token id_token',
+    scope: includeDriveScope ? DRIVE_SCOPE : 'openid email profile',
+    nonce,
+    prompt: 'consent select_account',
+    include_granted_scopes: 'true',
+  });
+  return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+}
+
+export function launchNativeGoogleAuthDialog(includeDriveScope = true): boolean {
+  if (!isCapacitorNative()) return false;
+  return openNativeGoogleAuthDialog(buildNativeGoogleOAuthUrl(includeDriveScope));
 }
 
 export function buildMobileAuthCallbackUrl(

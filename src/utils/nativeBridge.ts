@@ -12,6 +12,7 @@ export interface AlIdrisiAndroidBridge {
     mimeType: string
   ) => string;
   openExternalUrl?: (url: string) => boolean;
+  openGoogleAuthDialog?: (authUrl: string) => boolean;
   closeAuthPopup?: () => void;
   consumePendingAuthUrl?: () => string;
   downloadAndInstallApk?: (apkUrl: string) => boolean;
@@ -60,6 +61,18 @@ export function consumePendingAndroidAuthUrl(): string {
     }
   }
   return '';
+}
+
+export function openNativeGoogleAuthDialog(authUrl: string): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.openGoogleAuthDialog !== 'function') {
+    return false;
+  }
+  try {
+    return Boolean(bridge.openGoogleAuthDialog(authUrl));
+  } catch {
+    return false;
+  }
 }
 
 export async function blobToBase64(blob: Blob): Promise<string> {

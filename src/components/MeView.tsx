@@ -930,8 +930,8 @@ export const MeView: React.FC<MeViewProps> = ({
         {updateCheckState === 'check-failed' && !updateAvailable && (
           <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">
             {isRtl
-              ? 'تعذر التحقق من التحديثات حالياً. تأكد من الاتصال بالإنترنت ثم أعد المحاولة.'
-              : 'Could not check for updates right now. Check your internet connection and try again.'}
+              ? 'تعذر الوصول إلى خادم التحديثات حالياً. يرجى المحاولة مجدداً بعد قليل.'
+              : 'Could not reach the update server right now. Please try again shortly.'}
           </div>
         )}
 

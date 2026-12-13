@@ -65,7 +65,7 @@ function isLikelyWindowsDesktop(): boolean {
   );
 }
 
-async function fetchWithTimeout(url: string, timeoutMs = 6500): Promise<Response> {
+async function fetchWithTimeout(url: string, timeoutMs = 10000): Promise<Response> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -82,7 +82,7 @@ async function discoverGithubRepoForOwner(): Promise<string> {
   try {
     const res = await fetchWithTimeout(
       `https://api.github.com/users/${DEFAULT_GITHUB_OWNER_HINT}/repos?sort=updated&per_page=30`,
-      5500
+      8000
     );
     if (!res.ok) return '';
     const repos = (await res.json()) as {
@@ -123,6 +123,7 @@ async function queryGithubUpdates(
     let releaseAssetUrl: string | null = null;
     let rollingVersion: string | null = null;
     let rollingAssetUrl: string | null = null;
+    let rateLimited = false;
 
     const pickAssetFromPayload = (data: GithubReleasePayload): string | null => {
       if (!Array.isArray(data?.assets)) return null;
@@ -171,81 +172,101 @@ async function queryGithubUpdates(
       return match ? `v${match[1]}` : null;
     };
 
-    const releasePromise = fetchWithTimeout(
-      `https://api.github.com/repos/${targetRepo}/releases/latest`,
-      6500
-    )
-      .then(async (res) => {
-        if (!res.ok) return;
-        const data = (await res.json()) as GithubReleasePayload;
-        const assetUrl = pickAssetFromPayload(data);
-        if (assetUrl || (!preferApk && !preferExe)) {
-          releaseVersion =
-            extractVersionFromString(data?.tag_name) || extractVersionFromString(data?.name);
-          releaseAssetUrl = assetUrl;
+    // Query rolling 'latest' release tag first (single API call), only hit /releases/latest if needed
+    const releaseCheckPromise = (async () => {
+      try {
+        const rollingRes = await fetchWithTimeout(
+          `https://api.github.com/repos/${targetRepo}/releases/tags/latest`,
+          9000
+        );
+        if (rollingRes.status === 403 || rollingRes.status === 429) {
+          rateLimited = true;
+          return;
         }
-      })
-      .catch(() => {});
-
-    const rollingPromise = fetchWithTimeout(
-      `https://api.github.com/repos/${targetRepo}/releases/tags/latest`,
-      6500
-    )
-      .then(async (res) => {
-        if (!res.ok) return;
-        const data = (await res.json()) as GithubReleasePayload;
-        const assetUrl = pickAssetFromPayload(data);
-        if (assetUrl || (!preferApk && !preferExe)) {
-          rollingVersion =
-            extractVersionFromString(data?.name) || extractVersionFromString(data?.tag_name);
-          rollingAssetUrl = assetUrl;
-        }
-      })
-      .catch(() => {});
-
-    let branchVersion: string | null = null;
-    const branchPromise =
-      !preferApk && !preferExe
-        ? (async () => {
-            for (const branch of ['main', 'master']) {
-              try {
-                const res = await fetchWithTimeout(
-                  `https://raw.githubusercontent.com/${targetRepo}/${branch}/package.json?_v=${Date.now()}`,
-                  5500
-                );
-                if (!res.ok) continue;
-                const pkg = (await res.json()) as { version?: string };
-                if (pkg?.version) {
-                  const clean = String(pkg.version).trim().replace(/^v/i, '');
-                  branchVersion = `v${clean}`;
-                  return;
-                }
-              } catch {
-                // try next branch
-              }
+        if (rollingRes.ok) {
+          const data = (await rollingRes.json()) as GithubReleasePayload;
+          const assetUrl = pickAssetFromPayload(data);
+          if (assetUrl || (!preferApk && !preferExe)) {
+            rollingVersion =
+              extractVersionFromString(data?.name) || extractVersionFromString(data?.tag_name);
+            rollingAssetUrl = assetUrl;
+            if (rollingVersion) {
+              return;
             }
-          })()
-        : Promise.resolve();
+          }
+        }
+      } catch {
+        // try /releases/latest below
+      }
 
-    await Promise.all([releasePromise, rollingPromise, branchPromise]);
+      try {
+        const latestRes = await fetchWithTimeout(
+          `https://api.github.com/repos/${targetRepo}/releases/latest`,
+          9000
+        );
+        if (latestRes.status === 403 || latestRes.status === 429) {
+          rateLimited = true;
+          return;
+        }
+        if (latestRes.ok) {
+          const data = (await latestRes.json()) as GithubReleasePayload;
+          const assetUrl = pickAssetFromPayload(data);
+          if (assetUrl || (!preferApk && !preferExe)) {
+            releaseVersion =
+              extractVersionFromString(data?.tag_name) || extractVersionFromString(data?.name);
+            releaseAssetUrl = assetUrl;
+          }
+        }
+      } catch {
+        // fallback to raw.githubusercontent.com below
+      }
+    })();
 
-    let bestVersion: string | null = releaseVersion;
-    let bestUrl: string | null = releaseAssetUrl;
+    // Always check raw.githubusercontent.com package.json (CDN, no GitHub API rate limit)
+    let branchVersion: string | null = null;
+    const branchPromise = (async () => {
+      for (const branch of ['main', 'master']) {
+        try {
+          const res = await fetchWithTimeout(
+            `https://raw.githubusercontent.com/${targetRepo}/${branch}/package.json?_v=${Date.now()}`,
+            9000
+          );
+          if (!res.ok) continue;
+          const pkg = (await res.json()) as { version?: string };
+          if (pkg?.version) {
+            const clean = String(pkg.version).trim().replace(/^v/i, '');
+            branchVersion = `v${clean}`;
+            return;
+          }
+        } catch {
+          // try next branch
+        }
+      }
+    })();
 
-    if (rollingVersion && (!bestVersion || isNewerVersion(rollingVersion, bestVersion))) {
-      bestVersion = rollingVersion;
-      if (rollingAssetUrl) {
-        bestUrl = rollingAssetUrl;
+    await Promise.all([releaseCheckPromise, branchPromise]);
+
+    let bestVersion: string | null = rollingVersion || releaseVersion;
+    let bestUrl: string | null = rollingAssetUrl || releaseAssetUrl;
+
+    if (releaseVersion && (!bestVersion || isNewerVersion(releaseVersion, bestVersion))) {
+      bestVersion = releaseVersion;
+      if (releaseAssetUrl) {
+        bestUrl = releaseAssetUrl;
       }
     }
 
-    if (
-      !preferApk &&
-      !preferExe &&
-      branchVersion &&
-      (!bestVersion || isNewerVersion(branchVersion, bestVersion))
-    ) {
-      bestVersion = branchVersion;
+    if (branchVersion && (!bestVersion || isNewerVersion(branchVersion, bestVersion))) {
+      if (!preferApk && !preferExe) {
+        bestVersion = branchVersion;
+      } else if (!bestVersion || rateLimited) {
+        bestVersion = branchVersion;
+        if (isNewerVersion(branchVersion, APP_VERSION) && !bestUrl) {
+          bestUrl = preferApk
+            ? `https://github.com/${targetRepo}/releases/download/latest/iscan-latest.apk`
+            : `https://github.com/${targetRepo}/releases/download/latest/iSCAN-Setup-latest.exe`;
+        }
+      }
     }
 
     return {
@@ -268,9 +289,11 @@ async function queryGithubUpdates(
     return initialResult;
   }
 
-  const discovered = await discoverGithubRepoForOwner();
-  if (discovered && discovered.toLowerCase() !== repo.toLowerCase()) {
-    return fetchForRepo(discovered);
+  if (repo.toLowerCase() !== 'mamdouh78/al-adrisi-scan') {
+    const discovered = await discoverGithubRepoForOwner();
+    if (discovered && discovered.toLowerCase() !== repo.toLowerCase()) {
+      return fetchForRepo(discovered);
+    }
   }
   return initialResult;
 }
@@ -301,6 +324,7 @@ export function useAppUpdaterAndInstall() {
   const registrationRef = useRef<ServiceWorkerRegistration | null>(null);
   const updateSwFnRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const lastAutoCheckAtRef = useRef<number>(0);
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -411,8 +435,16 @@ export function useAppUpdaterAndInstall() {
   }, [isDesktopApp, nativeApp]);
 
   const checkForUpdates = useCallback(
-    async (repoOverride?: string) => {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    async (repoOverride?: string, manual = false) => {
+      if (!manual) {
+        const now = Date.now();
+        if (now - lastAutoCheckAtRef.current < 5 * 60 * 1000) {
+          return;
+        }
+        lastAutoCheckAtRef.current = now;
+      }
+
+      if (!manual && typeof navigator !== 'undefined' && !navigator.onLine) {
         setCheckState('offline');
         return;
       }
@@ -448,6 +480,7 @@ export function useAppUpdaterAndInstall() {
         }
 
         setLastCheckedAt(Date.now());
+        lastAutoCheckAtRef.current = Date.now();
 
         const remoteVer = serverResult.version;
         const ghVer = ghResult.version;
@@ -475,28 +508,32 @@ export function useAppUpdaterAndInstall() {
           setCheckState('update-available');
           setDismissedBanner(false);
         } else if (!remoteVer && !ghVer && !swWaiting) {
-          setCheckState('check-failed');
+          setCheckState(
+            typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'check-failed'
+          );
         } else {
           setCheckState('up-to-date');
         }
       } catch {
-        setCheckState('check-failed');
+        setCheckState(
+          typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'check-failed'
+        );
       }
     },
     [fetchServerVersion, githubRepo, isDesktopApp, nativeApp, needRefresh]
   );
 
-  // Check for updates periodically & when app returns to foreground
+  // Check for updates periodically & when app returns to foreground (throttled to 5 min)
   useEffect(() => {
-    void checkForUpdates();
+    void checkForUpdates(undefined, false);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        void checkForUpdates();
+        void checkForUpdates(undefined, false);
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     const interval = setInterval(() => {
-      void checkForUpdates();
+      void checkForUpdates(undefined, false);
     }, 15 * 60 * 1000);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);

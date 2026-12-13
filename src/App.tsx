@@ -96,6 +96,7 @@ import {
   getInMemoryToken,
   GOOGLE_OAUTH_CONSENT_URL,
   launchHostedMobileAuthIfAvailable,
+  launchNativeGoogleAuthDialog,
   loadSyncSettings,
   runWebMobileAuthRelay,
   saveSyncSettings,
@@ -610,9 +611,18 @@ export default function App() {
     }
   }, [effectiveOnline, googleUser, syncSettings.autoSync, savedDocs, isSyncingQueue, syncAllQueued]);
 
+  const lastNativeAuthUrlRef = useRef<string | null>(null);
   const completeNativeAuthCallback = useCallback(
     async (rawUrl: string) => {
       if (!rawUrl || !rawUrl.startsWith('alidrisiscan://')) return;
+      if (lastNativeAuthUrlRef.current === rawUrl) return;
+      lastNativeAuthUrlRef.current = rawUrl;
+      window.setTimeout(() => {
+        if (lastNativeAuthUrlRef.current === rawUrl) {
+          lastNativeAuthUrlRef.current = null;
+        }
+      }, 2000);
+
       const { idToken, accessToken, error } = extractTokensFromAuthCallbackUrl(rawUrl);
       if (error) {
         const msg = formatGoogleAuthError(error, lang);
@@ -714,6 +724,15 @@ export default function App() {
             safetyTimer = window.setTimeout(finishRelayWait, 20000);
             return;
           }
+
+          const nativeDialogOpened = launchNativeGoogleAuthDialog(includeDriveScope);
+          if (nativeDialogOpened) {
+            waitingForExternalRelay = true;
+            window.setTimeout(() => setIsSigningInGoogle(false), 120000);
+            return;
+          }
+
+          throw new Error('NATIVE_AUTH_BRIDGE_MISSING');
         }
 
         await signInWithGoogleFirebase(includeDriveScope);
@@ -2935,7 +2954,7 @@ export default function App() {
             isInstallable={appUpdater.isInstallable}
             isInstalled={appUpdater.isInstalled}
             isIOS={appUpdater.isIOS}
-            onCheckForUpdates={() => appUpdater.checkForUpdates()}
+            onCheckForUpdates={() => appUpdater.checkForUpdates(undefined, true)}
             onApplyUpdate={appUpdater.applyUpdate}
             onInstallApp={appUpdater.installApp}
             onOpenSyncSettings={() => openWorkspace('sync-settings')}

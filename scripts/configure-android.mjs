@@ -96,18 +96,18 @@ if (fs.existsSync(proguardPath)) {
   fs.writeFileSync(proguardPath, requiredProguard.trimStart(), 'utf-8');
 }
 
-// 2. Update strings.xml with Arabic app name
+// 2. Update strings.xml with iSCAN app name
 const stringsPath = path.join(androidDir, 'app', 'src', 'main', 'res', 'values', 'strings.xml');
 if (fs.existsSync(stringsPath)) {
   let stringsXml = fs.readFileSync(stringsPath, 'utf-8');
   stringsXml = stringsXml
-    .replace(/<string name="app_name">[^<]*<\/string>/, '<string name="app_name">الإدريسي سكان</string>')
+    .replace(/<string name="app_name">[^<]*<\/string>/, '<string name="app_name">iSCAN</string>')
     .replace(
       /<string name="title_activity_main">[^<]*<\/string>/,
-      '<string name="title_activity_main">الإدريسي سكان</string>'
+      '<string name="title_activity_main">iSCAN</string>'
     );
   fs.writeFileSync(stringsPath, stringsXml, 'utf-8');
-  console.log('Updated strings.xml with app name الإدريسي سكان');
+  console.log('Updated strings.xml with app name iSCAN');
 }
 
 // 3. Update adaptive icon background color to brand dark navy (#112236)
@@ -281,6 +281,24 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private static void stripRequestedWithHeader(WebSettings settings) {
+        try {
+            Class<?> wvfClass = Class.forName("androidx.webkit.WebViewFeature");
+            java.lang.reflect.Method isSupported = wvfClass.getMethod("isFeatureSupported", String.class);
+            Object supported = isSupported.invoke(null, "REQUESTED_WITH_HEADER_ALLOW_LIST");
+            if (Boolean.TRUE.equals(supported)) {
+                Class<?> wscClass = Class.forName("androidx.webkit.WebSettingsCompat");
+                java.lang.reflect.Method setAllowList = wscClass.getMethod(
+                    "setRequestedWithHeaderOriginAllowList",
+                    WebSettings.class,
+                    java.util.Set.class
+                );
+                setAllowList.invoke(null, settings, java.util.Collections.emptySet());
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static boolean isAuthOrInternalUrl(Uri uri) {
         if (uri == null) {
             return true;
@@ -393,6 +411,19 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void closeAuthPopup() {
             runOnUiThread(MainActivity.this::dismissActiveAuthDialog);
+        }
+
+        @JavascriptInterface
+        public boolean openGoogleAuthDialog(final String authUrl) {
+            if (authUrl == null || authUrl.trim().isEmpty()) {
+                return false;
+            }
+            final String cleanUrl = authUrl.trim();
+            if (!cleanUrl.startsWith("https://")) {
+                return false;
+            }
+            runOnUiThread(() -> showGoogleAuthWebViewDialog(cleanUrl, null));
+            return true;
         }
 
         @JavascriptInterface
@@ -879,200 +910,254 @@ public class MainActivity extends BridgeActivity {
                     }
                 }
 
-                dismissActiveAuthDialog();
-
-                final Dialog authDialog = new Dialog(
-                    MainActivity.this,
-                    android.R.style.Theme_DeviceDefault_Light_NoActionBar
-                );
-                activeAuthDialog = authDialog;
-
-                final WebView popupWebView = new WebView(MainActivity.this);
-                popupWebView.setVisibility(View.INVISIBLE);
-                WebSettings popupSettings = popupWebView.getSettings();
-                popupSettings.setJavaScriptEnabled(true);
-                popupSettings.setDomStorageEnabled(true);
-                popupSettings.setDatabaseEnabled(true);
-                popupSettings.setSupportMultipleWindows(true);
-                popupSettings.setJavaScriptCanOpenWindowsAutomatically(true);
-                cleanWebViewUserAgent(popupSettings);
-                cookieManager.setAcceptThirdPartyCookies(popupWebView, true);
-
-                LinearLayout root = new LinearLayout(MainActivity.this);
-                root.setOrientation(LinearLayout.VERTICAL);
-                root.setBackgroundColor(Color.WHITE);
-                ViewCompat.setOnApplyWindowInsetsListener(root, (v, windowInsets) -> {
-                    Insets insets = windowInsets.getInsets(
-                        WindowInsetsCompat.Type.systemBars()
-                            | WindowInsetsCompat.Type.displayCutout()
-                            | WindowInsetsCompat.Type.ime()
-                    );
-                    v.setPadding(insets.left, insets.top, insets.right, insets.bottom);
-                    return WindowInsetsCompat.CONSUMED;
-                });
-
-                LinearLayout header = new LinearLayout(MainActivity.this);
-                header.setOrientation(LinearLayout.HORIZONTAL);
-                header.setBackgroundColor(Color.parseColor("#0B253C"));
-                header.setGravity(Gravity.CENTER_VERTICAL);
-                int padH = (int) TypedValue.applyDimension(
-                    TypedValue.COMPLEX_UNIT_DIP,
-                    14,
-                    getResources().getDisplayMetrics()
-                );
-                int padV = (int) TypedValue.applyDimension(
-                    TypedValue.COMPLEX_UNIT_DIP,
-                    10,
-                    getResources().getDisplayMetrics()
-                );
-                header.setPadding(padH, padV, padH, padV);
-
-                TextView titleView = new TextView(MainActivity.this);
-                titleView.setText("Google Sign-In · الإدريسي سكان");
-                titleView.setTextColor(Color.WHITE);
-                titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-                LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
-                    0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    1.0f
-                );
-                header.addView(titleView, titleParams);
-
-                TextView closeBtn = new TextView(MainActivity.this);
-                closeBtn.setText("✕");
-                closeBtn.setTextColor(Color.WHITE);
-                closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-                closeBtn.setPadding(padH, 0, padH / 2, 0);
-                closeBtn.setOnClickListener(v -> authDialog.cancel());
-                header.addView(closeBtn);
-
-                final FrameLayout contentContainer = new FrameLayout(MainActivity.this);
-                contentContainer.setBackgroundColor(Color.parseColor("#F8FAFC"));
-
-                final LinearLayout loadingOverlay = new LinearLayout(MainActivity.this);
-                loadingOverlay.setOrientation(LinearLayout.VERTICAL);
-                loadingOverlay.setGravity(Gravity.CENTER);
-                loadingOverlay.setBackgroundColor(Color.parseColor("#F8FAFC"));
-                loadingOverlay.setPadding(padH * 2, padH * 2, padH * 2, padH * 2);
-
-                ProgressBar spinner = new ProgressBar(MainActivity.this);
-                loadingOverlay.addView(spinner);
-
-                TextView loadingLabel = new TextView(MainActivity.this);
-                loadingLabel.setText("جاري الاتصال بحساب Google...");
-                loadingLabel.setTextColor(Color.parseColor("#0F172A"));
-                loadingLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-                loadingLabel.setPadding(0, padV, 0, 0);
-                loadingLabel.setGravity(Gravity.CENTER);
-                loadingOverlay.addView(loadingLabel);
-
-                contentContainer.addView(
-                    popupWebView,
-                    new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                );
-                contentContainer.addView(
-                    loadingOverlay,
-                    new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                );
-
-                root.addView(
-                    header,
-                    new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    )
-                );
-                root.addView(
-                    contentContainer,
-                    new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        0,
-                        1.0f
-                    )
-                );
-
-                authDialog.setContentView(root);
-                authDialog.setOnDismissListener(d -> {
-                    if (activeAuthDialog == authDialog) {
-                        activeAuthDialog = null;
-                    }
-                    try {
-                        popupWebView.stopLoading();
-                        popupWebView.destroy();
-                    } catch (Exception ignored) {
-                    }
-                });
-
-                popupWebView.setWebChromeClient(new WebChromeClient() {
-                    @Override
-                    public void onCloseWindow(WebView window) {
-                        dismissActiveAuthDialog();
-                    }
-                });
-
-                popupWebView.setWebViewClient(new WebViewClient() {
-                    @Override
-                    public void onPageStarted(WebView wv, String url, android.graphics.Bitmap favicon) {
-                        if (url != null && !url.startsWith("about:")) {
-                            loadingOverlay.setVisibility(View.GONE);
-                            popupWebView.setVisibility(View.VISIBLE);
-                        }
-                    }
-
-                    @Override
-                    public void onPageFinished(WebView wv, String url) {
-                        if (url != null && !url.startsWith("about:")) {
-                            loadingOverlay.setVisibility(View.GONE);
-                            popupWebView.setVisibility(View.VISIBLE);
-                        }
-                    }
-
-                    @Override
-                    public boolean shouldOverrideUrlLoading(WebView wv, WebResourceRequest request) {
-                        Uri url = request != null ? request.getUrl() : null;
-                        if (url != null && "alidrisiscan".equalsIgnoreCase(url.getScheme())) {
-                            dispatchAuthUrlToWebView(url.toString());
-                            return true;
-                        }
-                        if (url != null && !isAuthOrInternalUrl(url)) {
-                            dismissActiveAuthDialog();
-                            try {
-                                startActivity(new Intent(Intent.ACTION_VIEW, url));
-                            } catch (Exception ignored) {
-                            }
-                            return true;
-                        }
-                        return false;
-                    }
-                });
-
-                authDialog.show();
-                mainHandler.postDelayed(() -> {
-                    try {
-                        if (authDialog.isShowing()) {
-                            String currentUrl = popupWebView.getUrl();
-                            if (currentUrl == null || currentUrl.isEmpty() || currentUrl.startsWith("about:")) {
-                                dismissActiveAuthDialog();
-                            }
-                        }
-                    } catch (Exception ignored) {
-                    }
-                }, 20000);
-
-                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
-                transport.setWebView(popupWebView);
-                resultMsg.sendToTarget();
+                showGoogleAuthWebViewDialog(null, resultMsg);
                 return true;
             }
         });
 
         handleAuthIntent(getIntent());
+    }
+
+    private boolean handleOAuthRedirectUri(Uri uri, boolean[] authCompleted) {
+        if (uri == null) {
+            return false;
+        }
+        String scheme = uri.getScheme();
+        if ("alidrisiscan".equalsIgnoreCase(scheme)) {
+            authCompleted[0] = true;
+            dispatchAuthUrlToWebView(uri.toString());
+            return true;
+        }
+        String host = uri.getHost();
+        String path = uri.getPath();
+        if (host != null
+            && "iscan-517510.firebaseapp.com".equalsIgnoreCase(host)
+            && path != null
+            && path.startsWith("/__/auth/handler")) {
+            String frag = uri.getEncodedFragment();
+            String query = uri.getEncodedQuery();
+            String payload = (frag != null && !frag.isEmpty()) ? frag : (query != null ? query : "");
+            if (payload.contains("access_token=") || payload.contains("id_token=") || payload.contains("error=")) {
+                authCompleted[0] = true;
+                dispatchAuthUrlToWebView("alidrisiscan://auth-callback#" + payload);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void showGoogleAuthWebViewDialog(final String initialUrl, final Message transportMsg) {
+        dismissActiveAuthDialog();
+
+        final Dialog authDialog = new Dialog(
+            MainActivity.this,
+            android.R.style.Theme_DeviceDefault_Light_NoActionBar
+        );
+        activeAuthDialog = authDialog;
+        final boolean[] authCompleted = new boolean[] { false };
+        final CookieManager cookieManager = CookieManager.getInstance();
+
+        final WebView popupWebView = new WebView(MainActivity.this);
+        popupWebView.setVisibility(View.INVISIBLE);
+        WebSettings popupSettings = popupWebView.getSettings();
+        popupSettings.setJavaScriptEnabled(true);
+        popupSettings.setDomStorageEnabled(true);
+        popupSettings.setDatabaseEnabled(true);
+        popupSettings.setSupportMultipleWindows(true);
+        popupSettings.setJavaScriptCanOpenWindowsAutomatically(true);
+        cleanWebViewUserAgent(popupSettings);
+        stripRequestedWithHeader(popupSettings);
+        cookieManager.setAcceptThirdPartyCookies(popupWebView, true);
+
+        LinearLayout root = new LinearLayout(MainActivity.this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.WHITE);
+        ViewCompat.setOnApplyWindowInsetsListener(root, (v, windowInsets) -> {
+            Insets insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.displayCutout()
+                    | WindowInsetsCompat.Type.ime()
+            );
+            v.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+            return WindowInsetsCompat.CONSUMED;
+        });
+
+        LinearLayout header = new LinearLayout(MainActivity.this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setBackgroundColor(Color.parseColor("#0B253C"));
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        int padH = (int) TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            14,
+            getResources().getDisplayMetrics()
+        );
+        int padV = (int) TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            10,
+            getResources().getDisplayMetrics()
+        );
+        header.setPadding(padH, padV, padH, padV);
+
+        TextView titleView = new TextView(MainActivity.this);
+        titleView.setText("Google Sign-In · الإدريسي سكان");
+        titleView.setTextColor(Color.WHITE);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
+            0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            1.0f
+        );
+        header.addView(titleView, titleParams);
+
+        TextView closeBtn = new TextView(MainActivity.this);
+        closeBtn.setText("✕");
+        closeBtn.setTextColor(Color.WHITE);
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        closeBtn.setPadding(padH, 0, padH / 2, 0);
+        closeBtn.setOnClickListener(v -> authDialog.cancel());
+        header.addView(closeBtn);
+
+        final FrameLayout contentContainer = new FrameLayout(MainActivity.this);
+        contentContainer.setBackgroundColor(Color.parseColor("#F8FAFC"));
+
+        final LinearLayout loadingOverlay = new LinearLayout(MainActivity.this);
+        loadingOverlay.setOrientation(LinearLayout.VERTICAL);
+        loadingOverlay.setGravity(Gravity.CENTER);
+        loadingOverlay.setBackgroundColor(Color.parseColor("#F8FAFC"));
+        loadingOverlay.setPadding(padH * 2, padH * 2, padH * 2, padH * 2);
+
+        ProgressBar spinner = new ProgressBar(MainActivity.this);
+        loadingOverlay.addView(spinner);
+
+        TextView loadingLabel = new TextView(MainActivity.this);
+        loadingLabel.setText("جاري الاتصال بحساب Google...");
+        loadingLabel.setTextColor(Color.parseColor("#0F172A"));
+        loadingLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        loadingLabel.setPadding(0, padV, 0, 0);
+        loadingLabel.setGravity(Gravity.CENTER);
+        loadingOverlay.addView(loadingLabel);
+
+        contentContainer.addView(
+            popupWebView,
+            new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        );
+        contentContainer.addView(
+            loadingOverlay,
+            new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        );
+
+        root.addView(
+            header,
+            new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        );
+        root.addView(
+            contentContainer,
+            new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1.0f
+            )
+        );
+
+        authDialog.setContentView(root);
+        authDialog.setOnDismissListener(d -> {
+            if (activeAuthDialog == authDialog) {
+                activeAuthDialog = null;
+            }
+            try {
+                popupWebView.stopLoading();
+                popupWebView.destroy();
+            } catch (Exception ignored) {
+            }
+            if (!authCompleted[0]) {
+                dispatchAuthUrlToWebView("alidrisiscan://auth-callback#error=oauth_cancelled");
+            }
+        });
+
+        popupWebView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onCloseWindow(WebView window) {
+                dismissActiveAuthDialog();
+            }
+        });
+
+        popupWebView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView wv, String url, android.graphics.Bitmap favicon) {
+                if (url != null) {
+                    if (handleOAuthRedirectUri(Uri.parse(url), authCompleted)) {
+                        wv.stopLoading();
+                        return;
+                    }
+                    if (!url.startsWith("about:")) {
+                        loadingOverlay.setVisibility(View.GONE);
+                        popupWebView.setVisibility(View.VISIBLE);
+                    }
+                }
+            }
+
+            @Override
+            public void onPageFinished(WebView wv, String url) {
+                if (url != null) {
+                    if (handleOAuthRedirectUri(Uri.parse(url), authCompleted)) {
+                        wv.stopLoading();
+                        return;
+                    }
+                    if (!url.startsWith("about:")) {
+                        loadingOverlay.setVisibility(View.GONE);
+                        popupWebView.setVisibility(View.VISIBLE);
+                    }
+                }
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView wv, WebResourceRequest request) {
+                Uri url = request != null ? request.getUrl() : null;
+                if (handleOAuthRedirectUri(url, authCompleted)) {
+                    return true;
+                }
+                if (url != null && !isAuthOrInternalUrl(url)) {
+                    dismissActiveAuthDialog();
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, url));
+                    } catch (Exception ignored) {
+                    }
+                    return true;
+                }
+                return false;
+            }
+        });
+
+        authDialog.show();
+
+        if (initialUrl != null && !initialUrl.isEmpty()) {
+            popupWebView.loadUrl(initialUrl);
+        } else if (transportMsg != null && transportMsg.obj instanceof WebView.WebViewTransport) {
+            mainHandler.postDelayed(() -> {
+                try {
+                    if (authDialog.isShowing()) {
+                        String currentUrl = popupWebView.getUrl();
+                        if (currentUrl == null || currentUrl.isEmpty() || currentUrl.startsWith("about:")) {
+                            dismissActiveAuthDialog();
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }, 20000);
+
+            WebView.WebViewTransport transport = (WebView.WebViewTransport) transportMsg.obj;
+            transport.setWebView(popupWebView);
+            transportMsg.sendToTarget();
+        }
     }
 
     @Override
