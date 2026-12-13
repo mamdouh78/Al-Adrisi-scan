@@ -1024,7 +1024,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
                               <MoreVertical className="w-4 h-4" />
                             </button>
                             {isMenuOpen && (
-                              <div className="absolute end-0 top-10 w-48 bg-white rounded-2xl border border-slate-200 shadow-xl py-1.5 z-30">
+                              <div className="absolute end-0 bottom-full mb-1 w-56 bg-white rounded-2xl border border-slate-200 shadow-2xl py-1.5 z-50 max-h-64 overflow-y-auto">
                                 <button
                                   type="button"
                                   onClick={() => {
