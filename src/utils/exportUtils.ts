@@ -576,7 +576,7 @@ export async function buildDocxBlob(
 
 export async function exportLongVerticalImage(
   pages: ScannedPage[],
-  filename = 'al-idrisi-long-scan.jpg'
+  filename = 'iscan-long-scan.jpg'
 ): Promise<void> {
   if (pages.length === 0) return;
   const targetWidth = 1200;
@@ -617,12 +617,12 @@ export function buildCsvBlob(csvText: string): { blob: Blob; sizeBytes: number }
 
 export async function exportPagesToPptx(
   pages: ScannedPage[],
-  filename = 'al-idrisi-slides.pptx'
+  filename = 'iscan-slides.pptx'
 ): Promise<{ blob: Blob; sizeBytes: number }> {
   const pptx = new PptxGenJS();
   pptx.layout = 'LAYOUT_16x9';
   pptx.author = 'Eng. Mamdouh Idris - Al-Idrisi Scan';
-  pptx.title = 'Al-Idrisi Scan Presentation';
+  pptx.title = 'iSCAN Presentation';
 
   const slideW = 10;
   const slideH = 5.625;

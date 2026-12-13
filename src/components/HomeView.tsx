@@ -255,7 +255,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             />
             <div className="min-w-0 space-y-0.5 sm:space-y-1">
               <h1 className="text-base sm:text-2xl font-display font-black tracking-tight text-white leading-snug">
-                {isRtl ? 'الإدريسي سكان — مسح ذكي فائق السرعة' : 'Al-Idrisi Scan — Fast Smart Scanner'}
+                {isRtl ? 'Iscan -مسح ذكى فائق السرعه' : 'iSCAN — Fast Smart Scanner'}
               </h1>
               <p className="text-xs sm:text-sm text-slate-100 leading-relaxed line-clamp-2">
                 {isRtl

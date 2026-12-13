@@ -516,7 +516,7 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
       const { blob, sizeBytes } = await buildDocxBlob(
         [
           {
-            title: activePage?.title || (isRtl ? 'مستند الإدريسي سكان' : 'Al-Idrisi Document'),
+            title: activePage?.title || 'iscan',
             text: content,
             imageDataUrl: !content && activePage ? activePage.processedDataUrl : undefined,
           },
@@ -1022,8 +1022,8 @@ export const OcrWordView: React.FC<OcrWordViewProps> = ({
               onChange={(e) => setCustomFilename(e.target.value)}
               placeholder={
                 outputMode === 'excel'
-                  ? `al-idrisi-excel-${new Date().toISOString().slice(0, 10)}`
-                  : `al-idrisi-word-${new Date().toISOString().slice(0, 10)}`
+                  ? `iscan-excel-${new Date().toISOString().slice(0, 10)}`
+                  : `iscan-word-${new Date().toISOString().slice(0, 10)}`
               }
               className="w-full bg-transparent text-xs sm:text-sm text-slate-900 focus:outline-none"
             />

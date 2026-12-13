@@ -2004,7 +2004,7 @@ function computeLocalMeanField(lums: Float32Array, w: number, h: number): Float3
 function applyEnhancements(canvas: HTMLCanvasElement, settings: EnhancementSettings): void {
   const { filter, shadowRemoval, glareReduction, brightness, contrast, sharpness } = settings;
   if (
-    filter === 'original' &&
+    (filter === 'original' || filter === 'pure_original') &&
     shadowRemoval === 0 &&
     glareReduction === 0 &&
     brightness === 0 &&
@@ -2020,7 +2020,7 @@ function applyEnhancements(canvas: HTMLCanvasElement, settings: EnhancementSetti
   const imgData = ctx.getImageData(0, 0, w, h);
   const data = imgData.data;
 
-  const shadowAmt = shadowRemoval / 100;
+  const shadowAmt = filter === 'pure_original' ? 0 : shadowRemoval / 100;
   const glareAmt = glareReduction / 100;
   const bgField = shadowAmt > 0.02 ? estimateIlluminationField(data, w, h) : null;
 
@@ -2053,7 +2053,9 @@ function applyEnhancements(canvas: HTMLCanvasElement, settings: EnhancementSetti
       const minC = Math.min(r, g, b);
       const chromaRatio = (maxC - minC) / 255;
       const baseShadow =
-        filter === 'original'
+        filter === 'pure_original'
+          ? 0
+          : filter === 'original'
           ? shadowAmt * Math.max(0.38, 1 - chromaRatio * 0.72)
           : shadowAmt;
 

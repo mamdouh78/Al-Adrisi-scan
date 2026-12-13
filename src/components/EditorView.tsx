@@ -405,6 +405,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
   };
 
   const filterOptions: { id: FilterPreset; label: string }[] = [
+    { id: 'pure_original', label: t.filterPureOriginal },
     { id: 'original', label: t.filterOriginal },
     { id: 'enhanced_color', label: t.filterEnhanced },
     { id: 'grayscale', label: t.filterGrayscale },

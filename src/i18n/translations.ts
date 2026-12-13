@@ -61,6 +61,7 @@ export interface TranslationSchema {
     resetCorners: string;
     applyCrop: string;
     dragCornersHint: string;
+    filterPureOriginal: string;
     filterOriginal: string;
     filterEnhanced: string;
     filterGrayscale: string;
@@ -288,6 +289,7 @@ export const translations: Record<Language, TranslationSchema> = {
       resetCorners: 'إعادة التلقائي',
       applyCrop: 'اعتماد القص والمتابعة',
       dragCornersHint: 'اسحب النقاط الأربع لتطابق زوايا الورقة أو البطاقة',
+      filterPureOriginal: 'أصل الصورة',
       filterOriginal: 'الأصلي + إزالة الظلال',
       filterEnhanced: 'ألوان محسّنة',
       filterGrayscale: 'رمادي للأرشيف',
@@ -513,6 +515,7 @@ export const translations: Record<Language, TranslationSchema> = {
       resetCorners: 'Reset Auto',
       applyCrop: 'Approve & Dewarp',
       dragCornersHint: 'Drag the 4 handles to match the corners of the paper or card',
+      filterPureOriginal: 'Pure Original',
       filterOriginal: 'Original + De-shadow',
       filterEnhanced: 'Magic Color',
       filterGrayscale: 'Grayscale Archive',

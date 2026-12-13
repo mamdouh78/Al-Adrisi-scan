@@ -28,7 +28,7 @@ export type CaptureMode =
   | 'to-excel'
   | 'qr';
 
-export type FilterPreset = 'original' | 'enhanced_color' | 'grayscale' | 'bw_contrast';
+export type FilterPreset = 'pure_original' | 'original' | 'enhanced_color' | 'grayscale' | 'bw_contrast';
 
 export type CardRole = 'none' | 'front' | 'back';
 

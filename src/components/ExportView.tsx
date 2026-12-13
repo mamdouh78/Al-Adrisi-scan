@@ -76,7 +76,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
   const canExport = source === 'pages' ? pages.length > 0 : hasCardImages || pages.length > 0;
 
   const defaultFilename =
-    source === 'card-a4' ? 'al-idrisi-card-a4.pdf' : 'al-idrisi-scan.pdf';
+    source === 'card-a4' ? 'iscan-card-a4.pdf' : 'iscan.pdf';
 
   useEffect(() => {
     let cancelled = false;
@@ -152,7 +152,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
 
   const handleExportPptx = async () => {
     if (pages.length === 0) return;
-    const base = customFilename.trim().replace(/\.pdf$/i, '') || 'al-idrisi-slides';
+    const base = customFilename.trim().replace(/\.pdf$/i, '') || 'iscan-slides';
     const filename = base.toLowerCase().endsWith('.pptx') ? base : `${base}.pptx`;
     await exportPagesToPptx(pages, filename);
     showTempStatus(

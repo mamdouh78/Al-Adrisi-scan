@@ -328,11 +328,9 @@ export default function App() {
       const pad = (n: number) => String(n).padStart(2, '0');
       const dateStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
       const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-      return lang === 'ar'
-        ? `الإدريسي سكان · ${dateStr} · ${timeStr}`
-        : `Al-Idrisi Scan · ${dateStr} · ${timeStr}`;
+      return `iscan · ${dateStr} · ${timeStr}`;
     },
-    [lang]
+    []
   );
 
   const flushCurrentBatchToStorage = useCallback(() => {
@@ -1840,9 +1838,7 @@ export default function App() {
               ? lang === 'ar'
                 ? 'ظهر البطاقة'
                 : 'Card Back'
-              : lang === 'ar'
-                ? `صفحة ${pagesRef.current.length + 1}`
-                : `Page ${pagesRef.current.length + 1}`),
+              : `iscan - ${pagesRef.current.length + 1}`),
         originalDataUrl: dataUrl,
         originalWidth: img.naturalWidth,
         originalHeight: img.naturalHeight,
@@ -2702,7 +2698,7 @@ export default function App() {
           } else {
             await exportPagesToPptx(
               currentPages,
-              `al-idrisi-slides-${new Date().toISOString().slice(0, 10)}.pptx`
+              `iscan-slides-${new Date().toISOString().slice(0, 10)}.pptx`
             );
             showNotice(
               isRtl
@@ -2756,7 +2752,7 @@ export default function App() {
           } else {
             await exportLongVerticalImage(
               currentPages,
-              `al-idrisi-long-${new Date().toISOString().slice(0, 10)}.jpg`
+              `iscan-long-${new Date().toISOString().slice(0, 10)}.jpg`
             );
             showNotice(
               isRtl
@@ -2937,8 +2933,7 @@ export default function App() {
         return;
       }
       const activeBatchTitle =
-        scanBatchesRef.current.find((b) => b.id === activeBatchIdRef.current)?.name ||
-        (isRtl ? 'مستند الإدريسي سكان' : 'Al-Idrisi Scan Document');
+        scanBatchesRef.current.find((b) => b.id === activeBatchIdRef.current)?.name || 'iscan';
 
       setPrintModalData({
         title: activeBatchTitle,
@@ -3277,10 +3272,11 @@ export default function App() {
         }
 
         const filterMap: Record<string, FilterPreset> = {
-          '1': 'original',
-          '2': 'enhanced_color',
-          '3': 'grayscale',
-          '4': 'bw_contrast',
+          '1': 'pure_original',
+          '2': 'original',
+          '3': 'enhanced_color',
+          '4': 'grayscale',
+          '5': 'bw_contrast',
         };
         if (filterMap[e.key]) {
           e.preventDefault();
@@ -3967,7 +3963,7 @@ export default function App() {
                   : pages;
               if (targetPages.length === 0) return;
               const batchTitle =
-                scanBatches.find((b) => b.id === activeBatchId)?.name || 'al-idrisi-scan';
+                scanBatches.find((b) => b.id === activeBatchId)?.name || 'iscan';
               const pdfRes = await generatePdfFromImages(
                 targetPages.map((p) => p.processedDataUrl),
                 'medium'
