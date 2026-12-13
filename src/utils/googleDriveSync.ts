@@ -3,7 +3,6 @@ import {
   getRedirectResult,
   onAuthStateChanged,
   signInWithCredential,
-  signInWithPopup,
   signInWithRedirect,
   User,
 } from 'firebase/auth';
@@ -23,6 +22,7 @@ export const DRIVE_FOLDER_NAME = 'الإدريسي سكان';
 const DRIVE_SCOPE =
   'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email';
 const SETTINGS_KEY = 'al_idrisi_sync_settings_v1';
+const PENDING_REDIRECT_KEY = 'idrisi_pending_google_redirect_v1';
 
 // In-memory OAuth access token (never persisted in localStorage or sessionStorage)
 let memoryAccessToken: string | null = null;
@@ -36,6 +36,26 @@ export interface GoogleRedirectOutcome {
 
 let redirectResultPromise: Promise<GoogleRedirectOutcome | null> | null = null;
 
+function markPendingGoogleRedirect(): void {
+  try {
+    sessionStorage.setItem(PENDING_REDIRECT_KEY, String(Date.now()));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function consumePendingGoogleRedirectFlag(): boolean {
+  try {
+    const raw = sessionStorage.getItem(PENDING_REDIRECT_KEY);
+    if (!raw) return false;
+    sessionStorage.removeItem(PENDING_REDIRECT_KEY);
+    const ts = Number(raw);
+    return Number.isFinite(ts) && Date.now() - ts < 10 * 60 * 1000;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Resolves the pending Firebase signInWithRedirect outcome once on page load,
  * extracting the Google OAuth accessToken into memory for Google Drive uploads.
@@ -44,15 +64,21 @@ export function consumeGoogleRedirectResult(): Promise<GoogleRedirectOutcome | n
   if (typeof window === 'undefined') return Promise.resolve(null);
   if (!redirectResultPromise) {
     redirectResultPromise = (async () => {
+      const hadPendingRedirect = consumePendingGoogleRedirectFlag();
       const result = await getRedirectResult(auth);
-      if (!result) return null;
+      if (!result) {
+        if (hadPendingRedirect && !auth.currentUser) {
+          throw new Error('REDIRECT_RESULT_EMPTY');
+        }
+        return null;
+      }
       const credential = GoogleAuthProvider.credentialFromResult(result);
       const accessToken = credential?.accessToken ?? null;
       const idToken = credential?.idToken ?? null;
       if (accessToken) {
         memoryAccessToken = accessToken;
       }
-      await upsertUserProfile(result.user).catch(() => {});
+      void upsertUserProfile(result.user).catch(() => {});
       return {
         profile: mapFirebaseUserToProfile(result.user),
         accessToken,
@@ -251,11 +277,22 @@ export function formatGoogleAuthError(err: unknown, lang: 'ar' | 'en'): string {
       : '';
   const raw = err instanceof Error ? err.message : String(err || '');
   const lower = `${code} ${raw}`.toLowerCase();
+  const detailSuffix = code && !raw.includes(code) ? ` (${code})` : '';
 
+  if (raw === 'REDIRECT_IFRAME_BLOCKED') {
+    return lang === 'ar'
+      ? 'لا يمكن إتمام إعادة توجيه Google (signInWithRedirect) داخل إطار المعاينة المدمج لأن Google تمنع الفتح داخل iframe. افتح التطبيق في نافذة متصفح مستقلة لإتمام الربط.'
+      : 'Google sign-in redirect cannot run inside an embedded preview iframe (blocked by Google X-Frame-Options). Open the app in a new standalone tab to sign in.';
+  }
+  if (raw === 'REDIRECT_RESULT_EMPTY') {
+    return lang === 'ar'
+      ? 'لم تُكتمل عودة تسجيل الدخول من Google (getRedirectResult أعاد نتيجة فارغة). تأكد من فتح التطبيق في نافذة مستقلة والسماح بملفات تعريف الارتباط والتخزين المؤقت للمتصفح وإضافة النطاق في Firebase Authorized domains.'
+      : 'Google redirect returned no session (getRedirectResult returned null). Open in a standalone tab, allow browser cookies/storage between Firebase authDomain and this site, and ensure the domain is authorized.';
+  }
   if (lower.includes('auth/popup-blocked') || lower.includes('popup_failed_to_open') || lower.includes('popup_blocked')) {
     return lang === 'ar'
-      ? 'تم حظر نافذة تسجيل دخول Google. اسمح بالنوافذ المنبثقة (Pop-ups) لهذا الموقع أو افتح التطبيق في نافذة جديدة ثم حاول مجدداً.'
-      : 'Google sign-in popup was blocked. Allow pop-ups for this site or open the app in a new tab and try again.';
+      ? `تم حظر نافذة تسجيل دخول Google${detailSuffix}. افتح التطبيق في نافذة جديدة ثم حاول مجدداً.`
+      : `Google sign-in was blocked${detailSuffix}. Open the app in a new tab and try again.`;
   }
   if (
     lower.includes('auth/popup-closed-by-user') ||
@@ -265,8 +302,8 @@ export function formatGoogleAuthError(err: unknown, lang: 'ar' | 'en'): string {
     lower.includes('oauth_cancelled')
   ) {
     return lang === 'ar'
-      ? 'تم إلغاء أو إغلاق صفحة تسجيل دخول Google قبل إتمام الموافقة والتصريح.'
-      : 'Google sign-in was cancelled or closed before completing authorization.';
+      ? `تم إلغاء أو إغلاق صفحة تسجيل دخول Google قبل إتمام الموافقة والتصريح${detailSuffix}.`
+      : `Google sign-in was cancelled or closed before completing authorization${detailSuffix}.`;
   }
   if (lower.includes('auth/unauthorized-domain')) {
     const host =
@@ -274,13 +311,18 @@ export function formatGoogleAuthError(err: unknown, lang: 'ar' | 'en'): string {
         ? window.location.hostname
         : 'localhost';
     return lang === 'ar'
-      ? `نطاق الموقع الحالي (${host}) غير مضاف في Authorized domains بإعدادات Firebase Authentication.`
-      : `The current domain (${host}) is not authorized in Firebase Authentication settings.`;
+      ? `نطاق الموقع الحالي (${host}) غير مضاف في Authorized domains بإعدادات Firebase Authentication${detailSuffix}.`
+      : `The current domain (${host}) is not authorized in Firebase Authentication settings${detailSuffix}.`;
+  }
+  if (lower.includes('auth/operation-not-allowed')) {
+    return lang === 'ar'
+      ? `مزود تسجيل الدخول بحساب Google غير مفعّل في Firebase Authentication لمشروع iscan-517510${detailSuffix}.`
+      : `Google Sign-In provider is not enabled in Firebase Authentication for project iscan-517510${detailSuffix}.`;
   }
   if (lower.includes('auth/network-request-failed')) {
     return lang === 'ar'
-      ? 'تعذّر الاتصال بخوادم Google. تحقق من الإنترنت وحاول مجدداً.'
-      : 'Network error while reaching Google servers. Check your connection and retry.';
+      ? `تعذّر الاتصال بخوادم Google. تحقق من الإنترنت وحاول مجدداً${detailSuffix}.`
+      : `Network error while reaching Google servers. Check your connection and retry${detailSuffix}.`;
   }
   if (raw === 'DRIVE_CONSENT_REQUIRED' || raw === 'NOT_AUTHENTICATED' || raw === 'SESSION_EXPIRED') {
     return lang === 'ar'
@@ -304,15 +346,18 @@ export function formatGoogleAuthError(err: unknown, lang: 'ar' | 'en'): string {
   }
   if (lower.includes('access_denied') || lower.includes('403')) {
     return lang === 'ar'
-      ? 'الخطأ 403 (access_denied): شاشة موافقة Google لمشروع iscan-517510 ما زالت في وضع الاختبار أو لا تسمح بهذا الحساب/صلاحية Drive. أضف بريدك في Test users أو انشر التطبيق، أو جرّب الدخول بالحساب فقط بدون Drive.'
-      : 'Error 403 (access_denied): Google OAuth consent for iscan-517510 is in Testing mode or restricts the Drive scope. Add your email to Test users / Publish App in Google Cloud, or try Basic Sign-In without Drive.';
+      ? `الخطأ 403 (access_denied): شاشة موافقة Google لمشروع iscan-517510 ما زالت في وضع الاختبار أو لا تسمح بهذا الحساب/صلاحية Drive. أضف بريدك في Test users أو انشر التطبيق${detailSuffix}.`
+      : `Error 403 (access_denied): Google OAuth consent for iscan-517510 is in Testing mode or restricts the Drive scope. Add your email to Test users / Publish App in Google Cloud${detailSuffix}.`;
   }
   if (lower.includes('origin_mismatch') || lower.includes('redirect_uri_mismatch') || lower.includes('invalid_client')) {
     return lang === 'ar'
-      ? 'تحقق من صحة Client ID ومن إضافة رابط التطبيق الحالي ضمن Authorized JavaScript origins في Google Cloud Console.'
-      : 'Verify the Client ID and ensure the current app origin is added under Authorized JavaScript origins in Google Cloud Console.';
+      ? `تحقق من إعدادات OAuth في Google Cloud Console وإضافة رابط التطبيق وإعادة التوجيه لمشروع iscan-517510${detailSuffix}.`
+      : `Verify OAuth client settings and authorized origins/redirect URIs in Google Cloud Console for iscan-517510${detailSuffix}.`;
   }
-  return raw || (lang === 'ar' ? 'تعذّر تسجيل الدخول بحساب Google.' : 'Google Sign-In failed.');
+  if (code && raw) {
+    return `${code}: ${raw}`;
+  }
+  return raw || code || (lang === 'ar' ? 'تعذّر تسجيل الدخول بحساب Google.' : 'Google Sign-In failed.');
 }
 
 const HOSTED_PRE_RELAY_ORIGIN =
@@ -323,6 +368,9 @@ export const FIREBASE_AUTHORIZED_DOMAINS_URL =
 
 export const GOOGLE_OAUTH_CONSENT_URL =
   'https://console.cloud.google.com/apis/credentials/consent?project=iscan-517510';
+
+export const GOOGLE_OAUTH_CREDENTIALS_URL =
+  'https://console.cloud.google.com/apis/credentials?project=iscan-517510';
 
 async function probeHostedRelayOrigin(origin: string, requireModernRelay: boolean): Promise<boolean> {
   const clean = origin.trim().replace(/\/+$/, '');
@@ -345,8 +393,8 @@ async function probeHostedRelayOrigin(origin: string, requireModernRelay: boolea
       return Boolean(data?.ok);
     }
     const ver = data?.rawVersion || data?.version || '';
-    // Ensure hosted relay isn't running stale pre-1.7.10 broken relay code
-    return Boolean(ver && !isNewerVersion('1.7.10', ver));
+    // Ensure hosted relay isn't running stale pre-1.7.11 code
+    return Boolean(ver && !isNewerVersion('1.7.11', ver));
   } catch {
     return false;
   } finally {
@@ -405,58 +453,23 @@ export function extractTokensFromAuthCallbackUrl(rawUrl: string): {
   }
 }
 
-function isEmbeddedIframe(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    return window.self !== window.top;
-  } catch {
-    return true;
-  }
-}
-
-function isElectronDesktopOrigin(): boolean {
-  if (typeof window === 'undefined' || isCapacitorNative()) return false;
-  const host = window.location.hostname;
-  return (host === 'localhost' || host === '127.0.0.1') && window.location.port !== '3000';
-}
-
-function isPopupBlockedError(err: unknown): boolean {
-  const code =
-    typeof err === 'object' && err !== null && 'code' in err
-      ? String((err as { code?: unknown }).code || '')
-      : '';
-  const msg = err instanceof Error ? err.message : String(err || '');
-  const lower = `${code} ${msg}`.toLowerCase();
-  return lower.includes('auth/popup-blocked') || lower.includes('popup_blocked');
-}
-
 /**
- * Primary 1-Click Google Sign-In:
- * Uses `signInWithPopup` (works in iframes, Electron, standalone browsers & native WebView),
- * and falls back to `signInWithRedirect` on top-level mobile/web browsers if popups are blocked.
+ * Primary 1-Click Google Sign-In via Firebase Auth Redirect:
+ * Redirects to Google account chooser & consent screen (including https://www.googleapis.com/auth/drive.file);
+ * upon returning, `consumeGoogleRedirectResult()` reads `getRedirectResult(auth)` and extracts `accessToken`.
  */
 export async function signInWithGoogleFirebase(
   includeDriveScope = true
-): Promise<GoogleUserProfile | null> {
+): Promise<void> {
+  if (!isCapacitorNative() && typeof window !== 'undefined' && window.self !== window.top) {
+    throw new Error('REDIRECT_IFRAME_BLOCKED');
+  }
   const provider = includeDriveScope ? googleProvider : basicGoogleProvider;
+  markPendingGoogleRedirect();
   try {
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (credential?.accessToken) {
-      memoryAccessToken = credential.accessToken;
-    }
-    void upsertUserProfile(result.user).catch(() => {});
-    return mapFirebaseUserToProfile(result.user);
-  } catch (err: unknown) {
-    if (
-      isPopupBlockedError(err) &&
-      !isEmbeddedIframe() &&
-      !isCapacitorNative() &&
-      !isElectronDesktopOrigin()
-    ) {
-      await signInWithRedirect(auth, provider);
-      return null;
-    }
+    await signInWithRedirect(auth, provider);
+  } catch (err) {
+    consumePendingGoogleRedirectFlag();
     throw err;
   } finally {
     closeAndroidAuthPopup();
@@ -491,25 +504,13 @@ export function buildMobileAuthCallbackUrl(
   return `${returnScheme}://auth-callback#${params.toString()}`;
 }
 
-export async function runWebMobileAuthRelay(
-  returnScheme = 'alidrisiscan',
-  includeDriveScope = true
-): Promise<string | null> {
+export async function runWebMobileAuthRelay(includeDriveScope = true): Promise<void> {
   const provider = includeDriveScope ? googleProvider : basicGoogleProvider;
+  markPendingGoogleRedirect();
   try {
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    const idToken = credential?.idToken ?? null;
-    const accessToken = credential?.accessToken ?? null;
-    if (!idToken && !accessToken) {
-      throw new Error('MISSING_OAUTH_CREDENTIALS');
-    }
-    return buildMobileAuthCallbackUrl(returnScheme, idToken, accessToken);
-  } catch (err: unknown) {
-    if (isPopupBlockedError(err)) {
-      await signInWithRedirect(auth, provider);
-      return null;
-    }
+    await signInWithRedirect(auth, provider);
+  } catch (err) {
+    consumePendingGoogleRedirectFlag();
     throw err;
   }
 }

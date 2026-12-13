@@ -18,9 +18,22 @@ import {
   where,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import { isCapacitorNative } from './config/apiBase';
 import { SavedDocumentRecord } from './types';
 
-const app = initializeApp(firebaseConfig);
+const resolvedAuthDomain =
+  typeof window !== 'undefined' &&
+  !isCapacitorNative() &&
+  window.location?.protocol === 'https:' &&
+  window.location.hostname &&
+  window.location.hostname !== 'localhost'
+    ? window.location.host
+    : firebaseConfig.authDomain;
+
+const app = initializeApp({
+  ...firebaseConfig,
+  authDomain: resolvedAuthDomain,
+});
 export const auth = getAuth(app);
 
 function createFirestoreInstance() {

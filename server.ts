@@ -27,6 +27,80 @@ function getGeminiClient(): GoogleGenAI | null {
 
 async function startServer() {
   const app = express();
+  const firebaseAuthTarget = 'https://iscan-517510.firebaseapp.com';
+
+  // Same-origin reverse proxy for Firebase Auth redirect handler & iframe (/__/auth/*, /__/firebase/*)
+  // Prevents Chrome/Safari third-party storage partitioning from dropping getRedirectResult(auth).
+  app.use(['/__/auth', '/__/firebase'], async (req: Request, res: Response) => {
+    try {
+      const targetUrl = `${firebaseAuthTarget}${req.originalUrl}`;
+      const forwardHeaders: Record<string, string> = {
+        host: 'iscan-517510.firebaseapp.com',
+      };
+      for (const key of ['accept', 'accept-language', 'content-type', 'cookie', 'user-agent']) {
+        const val = req.headers[key];
+        if (typeof val === 'string' && val) {
+          forwardHeaders[key] = val;
+        }
+      }
+
+      let rawBody: Buffer | undefined;
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        }
+        if (chunks.length > 0) {
+          rawBody = Buffer.concat(chunks);
+        }
+      }
+
+      const upstream = await fetch(targetUrl, {
+        method: req.method,
+        headers: forwardHeaders,
+        body: rawBody ? new Uint8Array(rawBody) : undefined,
+        redirect: 'manual',
+      });
+
+      res.status(upstream.status);
+
+      const setCookies =
+        typeof upstream.headers.getSetCookie === 'function'
+          ? upstream.headers.getSetCookie()
+          : [];
+      if (setCookies.length > 0) {
+        res.setHeader(
+          'set-cookie',
+          setCookies.map((c) => c.replace(/;\s*Domain=[^;]+/gi, ''))
+        );
+      }
+
+      upstream.headers.forEach((value, key) => {
+        const lower = key.toLowerCase();
+        if (
+          lower === 'set-cookie' ||
+          lower === 'content-encoding' ||
+          lower === 'content-length' ||
+          lower === 'transfer-encoding' ||
+          lower === 'connection' ||
+          lower === 'keep-alive'
+        ) {
+          return;
+        }
+        if (lower === 'location' && value.startsWith(firebaseAuthTarget)) {
+          res.setHeader('location', value.slice(firebaseAuthTarget.length) || '/');
+          return;
+        }
+        res.setHeader(key, value);
+      });
+
+      const bodyBuf = Buffer.from(await upstream.arrayBuffer());
+      res.send(bodyBuf);
+    } catch (err) {
+      console.error('Firebase Auth proxy error:', err);
+      res.status(502).send('Bad Gateway');
+    }
+  });
 
   app.use(express.json({ limit: '25mb' }));
 
@@ -64,7 +138,7 @@ async function startServer() {
     try {
       const pkgPath = path.resolve(__dirname, 'package.json');
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
-      const rawVersion = String(pkg.version || '1.7.10').replace(/^v/, '');
+      const rawVersion = String(pkg.version || '1.7.11').replace(/^v/, '');
       res.json({
         version: `v${rawVersion}`,
         rawVersion,
@@ -73,8 +147,8 @@ async function startServer() {
       });
     } catch {
       res.json({
-        version: 'v1.7.10',
-        rawVersion: '1.7.10',
+        version: 'v1.7.11',
+        rawVersion: '1.7.11',
         appName: 'الإدريسي سكان',
         serverTime: new Date().toISOString(),
       });

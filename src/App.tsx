@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   Camera,
   Cloud,
   Download,
+  ExternalLink,
   FolderOpen,
   Globe,
   HelpCircle,
@@ -74,14 +76,13 @@ import { useAppUpdaterAndInstall } from './hooks/useAppUpdaterAndInstall';
 import { BrandLogo } from './components/BrandLogo';
 import {
   auth,
-  FIREBASE_OAUTH_CLIENT_ID,
   saveSyncedDocMetadata,
   setFirestoreNetworkEnabled,
   testFirestoreConnection,
   upsertUserProfile,
 } from './firebase';
 import { isCapacitorNative } from './config/apiBase';
-import { consumePendingAndroidAuthUrl } from './utils/nativeBridge';
+import { consumePendingAndroidAuthUrl, openExternalUrl } from './utils/nativeBridge';
 import {
   buildMobileAuthCallbackUrl,
   clearGoogleSession,
@@ -90,6 +91,7 @@ import {
   DRIVE_FOLDER_NAME,
   ensureDriveAppFolder,
   extractTokensFromAuthCallbackUrl,
+  FIREBASE_AUTHORIZED_DOMAINS_URL,
   formatGoogleAuthError,
   getInMemoryToken,
   GOOGLE_OAUTH_CONSENT_URL,
@@ -99,7 +101,6 @@ import {
   saveSyncSettings,
   signInWithGoogleCredentialTokens,
   signInWithGoogleFirebase,
-  signInWithGoogleOAuth,
   signOutGoogleSession,
   subscribeGoogleAuthState,
   uploadDocumentToDrive,
@@ -596,8 +597,14 @@ export default function App() {
 
   useEffect(() => {
     if (effectiveOnline && googleUser && syncSettings.autoSync) {
-      const hasQueued = savedDocs.some((d) => d.syncStatus === 'queued');
-      if (hasQueued && !isSyncingQueue) {
+      const hasPending = savedDocs.some(
+        (d) =>
+          d.syncStatus === 'queued' ||
+          (Boolean(googleUser.driveAuthorized) &&
+            d.syncStatus === 'error' &&
+            (d.lastError === 'DRIVE_CONSENT_REQUIRED' || d.lastError === 'SESSION_EXPIRED'))
+      );
+      if (hasPending && !isSyncingQueue) {
         syncAllQueued();
       }
     }
@@ -672,29 +679,6 @@ export default function App() {
       setIsSigningInGoogle(true);
       let waitingForExternalRelay = false;
       try {
-        const customClientId = syncSettingsRef.current.googleClientId.trim();
-        const hasCustomClientId =
-          Boolean(customClientId) && customClientId !== FIREBASE_OAUTH_CLIENT_ID;
-
-        if (includeDriveScope && hasCustomClientId && !isCapacitorNative()) {
-          const profile = await signInWithGoogleOAuth(customClientId);
-          const folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, false).catch(
-            () => undefined
-          );
-          setGoogleUser(profile);
-          updateSyncSettings((prev) => ({
-            ...prev,
-            demoMode: false,
-            ...(folderId ? { driveFolderId: folderId } : {}),
-          }));
-          showNotice(
-            lang === 'ar'
-              ? `مرحباً ${profile.name} — تم ربط حساب Google و Drive بنجاح`
-              : `Welcome ${profile.name} — Google Account & Drive connected`
-          );
-          return;
-        }
-
         if (isCapacitorNative()) {
           const relayLaunched = await launchHostedMobileAuthIfAvailable(includeDriveScope);
           if (relayLaunched) {
@@ -732,35 +716,9 @@ export default function App() {
           }
         }
 
-        const profile = await signInWithGoogleFirebase(includeDriveScope);
-        if (profile) {
-          setGoogleUser(profile);
-          if (getInMemoryToken()) {
-            const folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, false).catch(
-              () => undefined
-            );
-            if (folderId && auth.currentUser && effectiveOnlineRef.current) {
-              void upsertUserProfile(auth.currentUser, folderId).catch(() => {});
-            }
-            updateSyncSettings((prev) => ({
-              ...prev,
-              demoMode: false,
-              ...(folderId ? { driveFolderId: folderId } : {}),
-            }));
-            showNotice(
-              lang === 'ar'
-                ? `مرحباً ${profile.name} — تم ربط حساب Google و Drive بنجاح`
-                : `Welcome ${profile.name} — Google Account & Drive connected`
-            );
-          } else {
-            updateSyncSettings((prev) => ({ ...prev, demoMode: false }));
-            showNotice(
-              lang === 'ar'
-                ? `مرحباً ${profile.name} — تم تسجيل الدخول بحساب Google بنجاح`
-                : `Welcome ${profile.name} — Google Account connected`
-            );
-          }
-        }
+        await signInWithGoogleFirebase(includeDriveScope);
+        waitingForExternalRelay = true;
+        window.setTimeout(() => setIsSigningInGoogle(false), 4500);
       } catch (err: unknown) {
         const formatted = formatGoogleAuthError(err, lang);
         setAuthError(formatted);
@@ -771,7 +729,7 @@ export default function App() {
         }
       }
     },
-    [completeNativeAuthCallback, lang, showNotice, updateSyncSettings]
+    [completeNativeAuthCallback, lang, showNotice]
   );
 
   const handleStartDemoSync = useCallback(async () => {
@@ -2484,18 +2442,13 @@ export default function App() {
 
   if (isMobileAuthRelay) {
     const relayParams = new URLSearchParams(window.location.search);
-    const returnScheme = relayParams.get('return_scheme') || 'alidrisiscan';
     const defaultIncludeDrive = relayParams.get('include_drive') !== '0';
     const handleRelaySignIn = async (withDrive: boolean) => {
       setRelayError(null);
       setRelayBusy(true);
       try {
-        const callbackUrl = await runWebMobileAuthRelay(returnScheme, withDrive);
-        if (callbackUrl) {
-          setRelayDeepLinkUrl(callbackUrl);
-          setRelayBusy(false);
-          window.location.href = callbackUrl;
-        }
+        await runWebMobileAuthRelay(withDrive);
+        window.setTimeout(() => setRelayBusy(false), 4500);
       } catch (err: unknown) {
         setRelayError(formatGoogleAuthError(err, lang));
         setRelayBusy(false);
@@ -2781,6 +2734,77 @@ export default function App() {
                 ? 'وضع العمل دون اتصال نشط — يتم حفظ جميع ملفاتك محلياً على الجهاز'
                 : 'Offline Mode — All scans and exports are safely cached locally'}
             </span>
+          </div>
+        )}
+
+        {authError && (
+          <div
+            role="alert"
+            className="mb-3 p-3.5 rounded-2xl bg-rose-50 border border-rose-300 text-rose-950 shadow-sm space-y-2"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertCircle className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
+                <div className="space-y-1 min-w-0">
+                  <p className="text-xs sm:text-sm font-extrabold text-rose-900">
+                    {isRtl ? 'تعذّر إتمام تسجيل الدخول بحساب Google' : 'Google Sign-In Error'}
+                  </p>
+                  <p className="text-xs text-rose-900 leading-relaxed break-words">
+                    {authError}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAuthError(null)}
+                aria-label={isRtl ? 'إغلاق التنبيه' : 'Dismiss alert'}
+                className="min-h-[32px] min-w-[32px] rounded-lg hover:bg-rose-100 text-rose-700 flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {typeof window !== 'undefined' && window.self !== window.top && (
+                <a
+                  href={window.location.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-teal-700 hover:bg-teal-600 text-white text-[11px] font-bold inline-flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>
+                    {isRtl
+                      ? 'فتح التطبيق في نافذة مستقلة لتسجيل الدخول'
+                      : 'Open in New Tab to Sign In'}
+                  </span>
+                </a>
+              )}
+              {(/authorized\s*domains|unauthorized/i.test(authError) ||
+                authError.includes('نطاق الموقع')) && (
+                <button
+                  type="button"
+                  onClick={() => openExternalUrl(FIREBASE_AUTHORIZED_DOMAINS_URL)}
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>
+                    {isRtl ? 'إعدادات النطاقات في Firebase' : 'Firebase Authorized Domains'}
+                  </span>
+                </button>
+              )}
+              {(authError.includes('403') || /access_denied/i.test(authError)) && (
+                <button
+                  type="button"
+                  onClick={() => openExternalUrl(GOOGLE_OAUTH_CONSENT_URL)}
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>
+                    {isRtl ? 'فتح شاشة موافقة OAuth' : 'Open OAuth Consent Screen'}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
         )}
 

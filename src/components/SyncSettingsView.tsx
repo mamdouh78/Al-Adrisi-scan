@@ -303,7 +303,9 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                 <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                 <span className="leading-relaxed">{authError}</span>
               </div>
-              {(authError.includes('منبثقة') || /popup/i.test(authError)) &&
+              {(authError.includes('منبثقة') ||
+                authError.includes('إطار المعاينة') ||
+                /popup|iframe/i.test(authError)) &&
                 typeof window !== 'undefined' &&
                 window.self !== window.top && (
                   <div className="pt-2 border-t border-amber-200/80">
