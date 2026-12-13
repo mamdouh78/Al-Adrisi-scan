@@ -28,11 +28,61 @@ function getGeminiClient(): GoogleGenAI | null {
 async function startServer() {
   const app = express();
   const firebaseAuthTarget = 'https://iscan-517510.firebaseapp.com';
+  const staticAuthAssetCache = new Map<
+    string,
+    { status: number; contentType: string; body: Buffer; cachedAt: number }
+  >();
+
+  let cachedFirebaseConfig: Record<string, unknown> = {
+    projectId: 'iscan-517510',
+    appId: '1:206730012940:web:81c753bf8bebae61170129',
+    authDomain: 'iscan-517510.firebaseapp.com',
+  };
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      cachedFirebaseConfig = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as Record<
+        string,
+        unknown
+      >;
+    }
+  } catch {
+    // keep default config fallback
+  }
+
+  // Serve /__/firebase/init.json directly so Firebase Auth handler.js receives 200 JSON immediately
+  app.get('/__/firebase/init.json', (req: Request, res: Response) => {
+    const hostHeader =
+      (typeof req.headers['x-forwarded-host'] === 'string' && req.headers['x-forwarded-host']) ||
+      (typeof req.headers.host === 'string' && req.headers.host) ||
+      String(cachedFirebaseConfig.authDomain || 'iscan-517510.firebaseapp.com');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({
+      ...cachedFirebaseConfig,
+      authDomain: hostHeader,
+    });
+  });
 
   // Same-origin reverse proxy for Firebase Auth redirect handler & iframe (/__/auth/*, /__/firebase/*)
   // Prevents Chrome/Safari third-party storage partitioning from dropping getRedirectResult(auth).
   app.use(['/__/auth', '/__/firebase'], async (req: Request, res: Response) => {
     try {
+      const reqPath = req.path || '';
+      const isCacheableHelperAsset =
+        req.method === 'GET' &&
+        /^\/__\/auth\/(experiments\.js|handler\.js|iframe\.js)$/.test(req.originalUrl.split('?')[0]);
+
+      if (isCacheableHelperAsset) {
+        const hit = staticAuthAssetCache.get(reqPath);
+        if (hit && Date.now() - hit.cachedAt < 10 * 60 * 1000) {
+          res.status(hit.status);
+          res.setHeader('Content-Type', hit.contentType);
+          res.setHeader('Cache-Control', 'public, max-age=600');
+          res.send(hit.body);
+          return;
+        }
+      }
+
       const targetUrl = `${firebaseAuthTarget}${req.originalUrl}`;
       const forwardHeaders: Record<string, string> = {
         host: 'iscan-517510.firebaseapp.com',
@@ -75,26 +125,33 @@ async function startServer() {
         );
       }
 
-      upstream.headers.forEach((value, key) => {
-        const lower = key.toLowerCase();
-        if (
-          lower === 'set-cookie' ||
-          lower === 'content-encoding' ||
-          lower === 'content-length' ||
-          lower === 'transfer-encoding' ||
-          lower === 'connection' ||
-          lower === 'keep-alive'
-        ) {
-          return;
-        }
-        if (lower === 'location' && value.startsWith(firebaseAuthTarget)) {
-          res.setHeader('location', value.slice(firebaseAuthTarget.length) || '/');
-          return;
-        }
-        res.setHeader(key, value);
-      });
+      const contentType = upstream.headers.get('content-type');
+      if (contentType) {
+        res.setHeader('Content-Type', contentType);
+      }
+      const location = upstream.headers.get('location');
+      if (location) {
+        res.setHeader(
+          'Location',
+          location.startsWith(firebaseAuthTarget)
+            ? location.slice(firebaseAuthTarget.length) || '/'
+            : location
+        );
+      }
+      res.setHeader(
+        'Cache-Control',
+        isCacheableHelperAsset ? 'public, max-age=600' : 'no-store, no-cache, must-revalidate'
+      );
 
       const bodyBuf = Buffer.from(await upstream.arrayBuffer());
+      if (isCacheableHelperAsset && upstream.status === 200 && contentType) {
+        staticAuthAssetCache.set(reqPath, {
+          status: upstream.status,
+          contentType,
+          body: bodyBuf,
+          cachedAt: Date.now(),
+        });
+      }
       res.send(bodyBuf);
     } catch (err) {
       console.error('Firebase Auth proxy error:', err);
