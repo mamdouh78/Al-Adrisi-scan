@@ -128,6 +128,36 @@ const LEGACY_AUTO_CLIENT_IDS = new Set([
   '206730012940-nv5fq24hib13s7ps76g3mf6u7dr534n6.apps.googleusercontent.com',
 ]);
 
+export function formatSyncedName(
+  rawName: string,
+  opts: { isFile: boolean; appendSync: boolean }
+): string {
+  const trimmed = rawName.trim() || (opts.isFile ? 'document.pdf' : DRIVE_FOLDER_NAME);
+  if (!opts.appendSync) return trimmed;
+
+  if (!opts.isFile) {
+    if (/(?:^|\s|[-_])sync$/i.test(trimmed)) {
+      return trimmed;
+    }
+    return `${trimmed} Sync`;
+  }
+
+  const lastDot = trimmed.lastIndexOf('.');
+  if (lastDot > 0 && lastDot < trimmed.length - 1) {
+    const base = trimmed.slice(0, lastDot).trimEnd();
+    const ext = trimmed.slice(lastDot);
+    if (/(?:^|\s|[-_])sync$/i.test(base)) {
+      return `${base}${ext}`;
+    }
+    return `${base} Sync${ext}`;
+  }
+
+  if (/(?:^|\s|[-_])sync$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return `${trimmed} Sync`;
+}
+
 export function loadSyncSettings(): SyncSettings {
   const envClientId =
     (typeof import.meta !== 'undefined' &&
@@ -152,10 +182,13 @@ export function loadSyncSettings(): SyncSettings {
         ).trim(),
         autoSync: parsed.autoSync ?? true,
         keepLocalAfterSync: parsed.keepLocalAfterSync ?? true,
+        appendSyncSuffix: parsed.appendSyncSuffix ?? true,
+        syncScanFolders: parsed.syncScanFolders ?? true,
+        targetLocalFolderId: parsed.targetLocalFolderId ?? null,
         demoMode: parsed.demoMode ?? false,
         simulatedOffline: parsed.simulatedOffline ?? false,
         driveFolderId: parsed.driveFolderId,
-        driveFolderName: parsed.driveFolderName ?? DRIVE_FOLDER_NAME,
+        driveFolderName: (parsed.driveFolderName || DRIVE_FOLDER_NAME).trim() || DRIVE_FOLDER_NAME,
       };
     }
   } catch {
@@ -165,6 +198,9 @@ export function loadSyncSettings(): SyncSettings {
     googleClientId: (envClientId || FIREBASE_OAUTH_CLIENT_ID || '').trim(),
     autoSync: true,
     keepLocalAfterSync: true,
+    appendSyncSuffix: true,
+    syncScanFolders: true,
+    targetLocalFolderId: null,
     demoMode: false,
     simulatedOffline: false,
     driveFolderName: DRIVE_FOLDER_NAME,
@@ -649,12 +685,98 @@ export function createDemoGoogleProfile(): GoogleUserProfile {
   };
 }
 
+export async function requestInteractiveDriveToken(
+  customClientId?: string
+): Promise<string | null> {
+  if (memoryAccessToken) return memoryAccessToken;
+  if (isCapacitorNative()) return null;
+
+  const clientId = (
+    customClientId ||
+    loadSyncSettings().googleClientId ||
+    FIREBASE_OAUTH_CLIENT_ID ||
+    DEFAULT_PUBLIC_WEB_CLIENT_ID
+  ).trim();
+  if (!clientId) return null;
+
+  try {
+    await loadGsiScript();
+    const oauth2 = window.google?.accounts?.oauth2;
+    if (!oauth2) return null;
+
+    const token = await new Promise<string | null>((resolve) => {
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve(null);
+        }
+      }, 30000);
+
+      const finish = (val: string | null) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        resolve(val);
+      };
+
+      const client = oauth2.initTokenClient({
+        client_id: clientId,
+        scope: DRIVE_SCOPE,
+        callback: (resp) => {
+          finish(resp.access_token || null);
+        },
+        error_callback: () => finish(null),
+      });
+      client.requestAccessToken({ prompt: '' });
+    });
+
+    if (token) {
+      memoryAccessToken = token;
+    }
+    return token;
+  } catch {
+    return null;
+  }
+}
+
+export interface DriveFolderOption {
+  id: string;
+  name: string;
+}
+
+export async function listDriveFolders(): Promise<DriveFolderOption[]> {
+  if (!memoryAccessToken) {
+    throw new Error('DRIVE_CONSENT_REQUIRED');
+  }
+  const q = encodeURIComponent("mimeType = 'application/vnd.google-apps.folder' and trashed = false");
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime desc&pageSize=30&fields=files(id,name)&spaces=drive`,
+    {
+      headers: { Authorization: `Bearer ${memoryAccessToken}` },
+    }
+  );
+  if (res.status === 401) {
+    memoryAccessToken = null;
+    throw new Error('SESSION_EXPIRED');
+  }
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Drive folders search failed (${res.status}): ${errText}`);
+  }
+  const data = (await res.json()) as { files?: { id?: string; name?: string }[] };
+  return (data.files ?? [])
+    .filter((f) => Boolean(f.id && f.name))
+    .map((f) => ({ id: String(f.id), name: String(f.name) }));
+}
+
 /**
- * Finds or creates the dedicated "الإدريسي سكان" folder in Google Drive.
+ * Finds or creates the dedicated sync folder in Google Drive.
  */
 export async function ensureDriveAppFolder(
   folderName = DRIVE_FOLDER_NAME,
-  isDemo = false
+  isDemo = false,
+  existingFolderId?: string
 ): Promise<string> {
   if (isDemo) {
     await new Promise((r) => setTimeout(r, 300));
@@ -663,6 +785,34 @@ export async function ensureDriveAppFolder(
 
   if (!memoryAccessToken) {
     throw new Error('DRIVE_CONSENT_REQUIRED');
+  }
+
+  if (existingFolderId && !existingFolderId.startsWith('demo-')) {
+    try {
+      const verifyRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(existingFolderId)}?fields=id,name,trashed`,
+        {
+          headers: { Authorization: `Bearer ${memoryAccessToken}` },
+        }
+      );
+      if (verifyRes.status === 401) {
+        memoryAccessToken = null;
+        throw new Error('SESSION_EXPIRED');
+      }
+      if (verifyRes.ok) {
+        const meta = (await verifyRes.json()) as { id?: string; name?: string; trashed?: boolean };
+        if (meta.id && !meta.trashed) {
+          if (folderName && meta.name !== folderName) {
+            await renameDriveFile(meta.id, folderName).catch(() => {});
+          }
+          return meta.id;
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === 'SESSION_EXPIRED') {
+        throw err;
+      }
+    }
   }
 
   const query = encodeURIComponent(
@@ -719,7 +869,7 @@ export async function ensureDriveAppFolder(
 }
 
 /**
- * Uploads a saved PDF or Word (.docx) document into the "الإدريسي سكان" Google Drive folder.
+ * Uploads a saved PDF, Word, Excel or CSV document into the configured Google Drive folder.
  */
 export async function uploadDocumentToDrive(
   doc: SavedDocumentRecord,
@@ -780,6 +930,117 @@ export async function uploadDocumentToDrive(
   };
 }
 
+export async function uploadJsonPackageToDrive(
+  filename: string,
+  payload: unknown,
+  folderId: string,
+  existingDriveFileId?: string,
+  isDemo = false
+): Promise<{ driveFileId: string; driveWebLink?: string }> {
+  if (isDemo) {
+    await new Promise((r) => setTimeout(r, 250));
+    return { driveFileId: existingDriveFileId || `demo-batch-${Date.now()}` };
+  }
+  if (!memoryAccessToken) {
+    throw new Error('DRIVE_CONSENT_REQUIRED');
+  }
+
+  const jsonBlob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+
+  if (existingDriveFileId && !existingDriveFileId.startsWith('demo-')) {
+    const updateForm = new FormData();
+    updateForm.append(
+      'metadata',
+      new Blob([JSON.stringify({ name: filename, mimeType: 'application/json' })], {
+        type: 'application/json',
+      })
+    );
+    updateForm.append('file', jsonBlob, filename);
+
+    const patchRes = await fetch(
+      `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingDriveFileId)}?uploadType=multipart&fields=id,webViewLink`,
+      {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${memoryAccessToken}` },
+        body: updateForm,
+      }
+    );
+    if (patchRes.status === 401) {
+      memoryAccessToken = null;
+      throw new Error('SESSION_EXPIRED');
+    }
+    if (patchRes.ok) {
+      const updated = (await patchRes.json()) as { id: string; webViewLink?: string };
+      return { driveFileId: updated.id, driveWebLink: updated.webViewLink };
+    }
+    // If file was trashed/deleted remotely (404), recreate it below
+    if (patchRes.status !== 404) {
+      const errText = await patchRes.text().catch(() => '');
+      throw new Error(`Drive package update failed (${patchRes.status}): ${errText}`);
+    }
+  }
+
+  const form = new FormData();
+  form.append(
+    'metadata',
+    new Blob(
+      [
+        JSON.stringify({
+          name: filename,
+          parents: [folderId],
+          mimeType: 'application/json',
+        }),
+      ],
+      { type: 'application/json' }
+    )
+  );
+  form.append('file', jsonBlob, filename);
+
+  const createRes = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink',
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${memoryAccessToken}` },
+      body: form,
+    }
+  );
+  if (createRes.status === 401) {
+    memoryAccessToken = null;
+    throw new Error('SESSION_EXPIRED');
+  }
+  if (!createRes.ok) {
+    const errText = await createRes.text().catch(() => '');
+    throw new Error(`Drive package upload failed (${createRes.status}): ${errText}`);
+  }
+  const created = (await createRes.json()) as { id: string; webViewLink?: string };
+  return { driveFileId: created.id, driveWebLink: created.webViewLink };
+}
+
+export async function downloadDriveJson<T>(driveFileId: string): Promise<T> {
+  const blob = await downloadDriveFileBlob(driveFileId);
+  const text = await blob.text();
+  return JSON.parse(text) as T;
+}
+
+export async function renameDriveFile(driveFileId: string, newName: string): Promise<void> {
+  if (!memoryAccessToken || !driveFileId || !newName.trim()) return;
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${memoryAccessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ name: newName.trim() }),
+    }
+  );
+  if (res.status === 401) {
+    memoryAccessToken = null;
+    throw new Error('SESSION_EXPIRED');
+  }
+}
+
 export interface RemoteDriveFileItem {
   id: string;
   name: string;
@@ -798,7 +1059,7 @@ export async function listDriveAppFolderFiles(
     `'${folderId.replace(/'/g, "\\'")}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`
   );
   const res = await fetch(
-    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=createdTime desc&pageSize=50&fields=files(id,name,mimeType,size,webViewLink,createdTime)`,
+    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=createdTime desc&pageSize=80&fields=files(id,name,mimeType,size,webViewLink,createdTime)`,
     {
       headers: { Authorization: `Bearer ${memoryAccessToken}` },
     }

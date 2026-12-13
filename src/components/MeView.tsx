@@ -544,35 +544,54 @@ export const MeView: React.FC<MeViewProps> = ({
                 : 'All locally stored files and folders remain preserved'}
             </p>
           </div>
-          <button
-            type="button"
-            disabled={isApplyingUpdate}
-            onClick={() => void onApplyUpdate()}
-            className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-70 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            {isApplyingUpdate ? (
-              <RefreshCw className="w-4 h-4 animate-spin" />
-            ) : (
-              <Download className="w-4 h-4" />
-            )}
-            <span>
-              {isApplyingUpdate
-                ? updatePhase === 'downloading' && typeof updateProgress === 'number'
-                  ? isRtl
-                    ? `جاري التحميل ${updateProgress}%...`
-                    : `Downloading ${updateProgress}%...`
-                  : updatePhase === 'installing'
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={isApplyingUpdate}
+              onClick={() => void onApplyUpdate()}
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-70 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              {isApplyingUpdate ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
+              <span>
+                {isApplyingUpdate
+                  ? updatePhase === 'downloading' && typeof updateProgress === 'number'
                     ? isRtl
-                      ? 'جاري التثبيت...'
-                      : 'Installing...'
-                    : isRtl
-                      ? 'جاري التحديث...'
-                      : 'Updating...'
-                : isRtl
-                  ? 'تحديث الآن'
-                  : 'Update Now'}
-            </span>
-          </button>
+                      ? `جاري التحميل ${updateProgress}%...`
+                      : `Downloading ${updateProgress}%...`
+                    : updatePhase === 'installing'
+                      ? isRtl
+                        ? 'جاري التثبيت...'
+                        : 'Installing...'
+                      : isRtl
+                        ? 'جاري التحديث...'
+                        : 'Updating...'
+                  : isRtl
+                    ? 'تحديث الآن'
+                    : 'Update Now'}
+              </span>
+            </button>
+            <a
+              href={
+                hasAndroidNativeBridge() ? fixedDownloadUrls.apkUrl : fixedDownloadUrls.exeUrl
+              }
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                if (hasAndroidNativeBridge()) {
+                  e.preventDefault();
+                  openExternalUrl(fixedDownloadUrls.apkUrl);
+                }
+              }}
+              className="min-h-[44px] px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold flex items-center gap-1.5"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>{isRtl ? 'تحميل يدوي' : 'Manual Download'}</span>
+            </a>
+          </div>
         </div>
       )}
 
@@ -910,17 +929,38 @@ export const MeView: React.FC<MeViewProps> = ({
             {updatePhase === 'permission-required' && (
               <p className="text-[11px] text-amber-900 font-medium">
                 {isRtl
-                  ? 'يرجى السماح لتطبيق الإدريسي سكان بتثبيت التحديثات من الإعدادات المفتوحة، وسيبدأ التثبيت تلقائياً فور العودة.'
+                  ? 'يرجى تفعيل "السماح بتثبيت التطبيقات من هذا المصدر" للإدريسي سكان من الإعدادات المفتوحة، وسيبدأ التثبيت تلقائياً فور العودة.'
                   : 'Please allow installing updates in Settings; installation will start automatically when you return.'}
               </p>
             )}
 
             {updateError && (
-              <p className="text-[11px] text-red-700 font-medium">
-                {isRtl
-                  ? 'تعذر تحميل التحديث الآن. تأكد من اتصالك بالإنترنت ثم أعد المحاولة.'
-                  : 'Could not download the update right now. Check your connection and try again.'}
-              </p>
+              <div className="space-y-1.5">
+                <p className="text-[11px] text-red-700 font-medium leading-relaxed">
+                  {isRtl
+                    ? 'تعذر تثبيت التحديث تلقائياً. إذا رفض الأندرويد التثبيت فوق النسخة السابقة، فسببه اختلاف مفتاح التوقيع عن إصدار قديم: قم بمزامنة ملفاتك أولاً ثم احذف النسخة القديمة وثبّت النسخة الجديدة مرة واحدة فقط.'
+                    : 'Automatic install failed. If Android rejects installing over an older build due to a signing-key change, sync your files, uninstall the old build once, and install the new APK.'}
+                </p>
+                <a
+                  href={
+                    hasAndroidNativeBridge() ? fixedDownloadUrls.apkUrl : fixedDownloadUrls.exeUrl
+                  }
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => {
+                    if (hasAndroidNativeBridge()) {
+                      e.preventDefault();
+                      openExternalUrl(fixedDownloadUrls.apkUrl);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-bold"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>
+                    {isRtl ? 'فتح رابط التحديث المباشر في المتصفح' : 'Download Update in Browser'}
+                  </span>
+                </a>
+              </div>
             )}
           </div>
         )}

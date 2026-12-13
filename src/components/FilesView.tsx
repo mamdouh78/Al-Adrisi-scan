@@ -66,9 +66,11 @@ interface FilesViewProps {
   ) => void;
   onAppendPhotosToBatch: (batchId: string, files: FileList) => Promise<void>;
   onRenameScanBatch: (batchId: string, newName: string) => Promise<void>;
+  onSyncScanBatch?: (batchId: string) => Promise<void>;
   onDeleteScanBatch: (batchId: string) => Promise<void>;
   onPrintScanBatch: (batchId: string) => void;
   onPrintSavedDoc: (doc: SavedDocumentRecord) => Promise<void>;
+  onEditSavedDoc: (doc: SavedDocumentRecord) => Promise<void>;
   onStartRetakePage: (pageId: string, batchId?: string) => void;
   onEditPage: (pageId: string) => void;
   onUploadSingleDoc: (docId: string) => Promise<void>;
@@ -118,9 +120,11 @@ export const FilesView: React.FC<FilesViewProps> = ({
   onOpenScanBatch,
   onAppendPhotosToBatch,
   onRenameScanBatch,
+  onSyncScanBatch,
   onDeleteScanBatch,
   onPrintScanBatch,
   onPrintSavedDoc,
+  onEditSavedDoc,
   onEditPage,
   onUploadSingleDoc,
   onRefreshCloud,
@@ -163,6 +167,19 @@ export const FilesView: React.FC<FilesViewProps> = ({
     setNewFolderName('');
     setShowNewFolderBox(false);
   };
+
+  const syncedBatchesCount = useMemo(
+    () =>
+      scanBatches.filter(
+        (b) =>
+          b.pages.length > 0 &&
+          (b.syncStatus === 'synced' ||
+            b.syncStatus === 'queued' ||
+            b.syncStatus === 'syncing' ||
+            Boolean(b.driveFileId))
+      ).length,
+    [scanBatches]
+  );
 
   const syncedDocsStats = useMemo(() => {
     const synced = savedDocs.filter(
@@ -211,8 +228,19 @@ export const FilesView: React.FC<FilesViewProps> = ({
     () =>
       scanBatches.filter((b) => {
         if (b.pages.length === 0) return false;
-        if (selectedFolderId !== null) return false;
-        if (filter !== 'all' && filter !== 'batches' && filter !== 'id-card') return false;
+        if (selectedFolderId && b.folderId !== selectedFolderId) return false;
+        if (
+          filter === 'synced' &&
+          b.syncStatus !== 'synced' &&
+          b.syncStatus !== 'queued' &&
+          b.syncStatus !== 'syncing' &&
+          !b.driveFileId
+        ) {
+          return false;
+        }
+        if (filter !== 'all' && filter !== 'batches' && filter !== 'synced' && filter !== 'id-card') {
+          return false;
+        }
         if (filter === 'id-card' && !b.pages.some((p) => p.cardRole !== 'none')) return false;
         if (search.trim() && !b.name.toLowerCase().includes(search.trim().toLowerCase())) {
           return false;
@@ -240,8 +268,8 @@ export const FilesView: React.FC<FilesViewProps> = ({
     {
       id: 'synced',
       label: isRtl
-        ? `الملفات المتزامنة (${syncedDocsStats.total})`
-        : `Synced Files (${syncedDocsStats.total})`,
+        ? `الملفات المتزامنة (${syncedDocsStats.total + syncedBatchesCount})`
+        : `Synced Files (${syncedDocsStats.total + syncedBatchesCount})`,
     },
     { id: 'batches', label: isRtl ? 'مجلدات المسح' : 'Scan Folders' },
     { id: 'pdf', label: 'PDF' },
@@ -794,14 +822,24 @@ export const FilesView: React.FC<FilesViewProps> = ({
                   </div>
                   <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-100">
                     {doc.format === 'pdf' && (
-                      <button
-                        type="button"
-                        onClick={() => onPrintSavedDoc(doc)}
-                        className="flex-1 min-h-[32px] rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
-                      >
-                        <Printer className="w-3.5 h-3.5" />
-                        <span>{isRtl ? 'طباعة' : 'Print'}</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void onEditSavedDoc(doc)}
+                          className="min-h-[32px] px-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5 text-teal-700" />
+                          <span>{isRtl ? 'تعديل' : 'Edit'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onPrintSavedDoc(doc)}
+                          className="flex-1 min-h-[32px] rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>{isRtl ? 'طباعة' : 'Print'}</span>
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"
@@ -894,13 +932,38 @@ export const FilesView: React.FC<FilesViewProps> = ({
                             {batch.name}
                           </p>
                         )}
-                        <div className="flex items-center gap-2 text-xs text-slate-500 mt-1 font-mono-num">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1 font-mono-num">
                           <span>{formatDateTimeCompact(batch.updatedAt, isRtl)}</span>
                           <span>|</span>
                           <span className="inline-flex items-center gap-1 text-slate-600 font-semibold">
                             <Layers className="w-3 h-3 text-slate-400" />
                             <span>{batch.pages.length}</span>
                           </span>
+                          {(batch.syncStatus === 'synced' ||
+                            batch.syncStatus === 'queued' ||
+                            batch.syncStatus === 'syncing') && (
+                            <>
+                              <span>|</span>
+                              <span
+                                className={`inline-flex items-center gap-1 font-sans font-semibold ${
+                                  batch.syncStatus === 'synced'
+                                    ? 'text-sky-700'
+                                    : 'text-amber-700'
+                                }`}
+                              >
+                                <Cloud className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {batch.syncStatus === 'synced'
+                                    ? isRtl
+                                      ? 'متزامن Sync'
+                                      : 'Synced'
+                                    : isRtl
+                                      ? 'في الانتظار'
+                                      : 'Queued'}
+                                </span>
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1018,6 +1081,27 @@ export const FilesView: React.FC<FilesViewProps> = ({
                                   <FileDown className="w-3.5 h-3.5 text-rose-600" />
                                   <span>{isRtl ? 'تصدير PDF' : 'Export PDF'}</span>
                                 </button>
+                                {googleUser && effectiveOnline && onSyncScanBatch && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenMenuKey(null);
+                                      void onSyncScanBatch(batch.id);
+                                    }}
+                                    className="w-full px-3 py-2 text-start text-xs font-semibold text-teal-800 hover:bg-teal-50 flex items-center gap-2 cursor-pointer"
+                                  >
+                                    <CloudUpload className="w-3.5 h-3.5 text-teal-700" />
+                                    <span>
+                                      {batch.syncStatus === 'synced'
+                                        ? isRtl
+                                          ? 'إعادة مزامنة المجلد'
+                                          : 'Re-sync Folder'
+                                        : isRtl
+                                          ? 'مزامنة المجلد مع Drive'
+                                          : 'Sync Folder to Drive'}
+                                    </span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -1230,14 +1314,24 @@ export const FilesView: React.FC<FilesViewProps> = ({
                     ) : (
                       <>
                         {doc.format === 'pdf' && (
-                          <button
-                            type="button"
-                            onClick={() => onPrintSavedDoc(doc)}
-                            title={isRtl ? 'طباعة PDF' : 'Print PDF'}
-                            className="w-9 h-9 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-700 flex items-center justify-center cursor-pointer"
-                          >
-                            <Printer className="w-4 h-4" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void onEditSavedDoc(doc)}
+                              title={isRtl ? 'تعديل الصفحات والقص' : 'Edit Pages'}
+                              className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
+                            >
+                              <SlidersHorizontal className="w-4 h-4 text-teal-700" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onPrintSavedDoc(doc)}
+                              title={isRtl ? 'طباعة PDF' : 'Print PDF'}
+                              className="w-9 h-9 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-700 flex items-center justify-center cursor-pointer"
+                            >
+                              <Printer className="w-4 h-4" />
+                            </button>
+                          </>
                         )}
 
                         <button
@@ -1264,6 +1358,34 @@ export const FilesView: React.FC<FilesViewProps> = ({
                           </button>
                           {isMenuOpen && (
                             <div className="absolute end-0 top-10 w-56 bg-white rounded-2xl border border-slate-200 shadow-xl py-1.5 z-30">
+                              {doc.format === 'pdf' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    void onEditSavedDoc(doc);
+                                  }}
+                                  className="w-full px-3 py-2 text-start text-xs font-bold text-teal-900 hover:bg-teal-50 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <SlidersHorizontal className="w-3.5 h-3.5 text-teal-700" />
+                                  <span>
+                                    {isRtl ? 'فتح وتحرير الصفحات' : 'Open & Edit Pages'}
+                                  </span>
+                                </button>
+                              )}
+                              {doc.format === 'pdf' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    void onPrintSavedDoc(doc);
+                                  }}
+                                  className="w-full px-3 py-2 text-start text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <Printer className="w-3.5 h-3.5 text-teal-700" />
+                                  <span>{isRtl ? 'طباعة' : 'Print'}</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => {

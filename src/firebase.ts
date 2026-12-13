@@ -12,6 +12,7 @@ import {
   getFirestore,
   initializeFirestore,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -273,6 +274,43 @@ export interface RemoteSyncedDocMeta {
   createdAtMs: number;
 }
 
+function mapRemoteSyncedDocSnap(
+  docSnap: { id: string; data: () => Record<string, unknown> }
+): RemoteSyncedDocMeta {
+  const data = docSnap.data();
+  const rawCreated = data.createdAt;
+  let createdAtMs = Date.now();
+  if (rawCreated instanceof Timestamp) {
+    createdAtMs = rawCreated.toMillis();
+  } else if (
+    rawCreated &&
+    typeof rawCreated === 'object' &&
+    'toMillis' in rawCreated &&
+    typeof (rawCreated as { toMillis?: unknown }).toMillis === 'function'
+  ) {
+    createdAtMs = (rawCreated as { toMillis: () => number }).toMillis();
+  }
+  const fmt = String(data.format || 'pdf');
+  const format: RemoteSyncedDocMeta['format'] =
+    fmt === 'docx' || fmt === 'csv' || fmt === 'xlsx' ? fmt : 'pdf';
+  const cat = typeof data.category === 'string' ? data.category : undefined;
+  const category: RemoteSyncedDocMeta['category'] =
+    cat === 'document' || cat === 'id-card' || cat === 'spreadsheet' || cat === 'other'
+      ? cat
+      : undefined;
+  return {
+    id: String(data.id || docSnap.id),
+    name: String(data.name || 'Document'),
+    format,
+    category,
+    sizeBytes: typeof data.sizeBytes === 'number' ? data.sizeBytes : 0,
+    syncStatus: 'synced',
+    driveFileId: typeof data.driveFileId === 'string' ? data.driveFileId : undefined,
+    driveWebLink: typeof data.driveWebLink === 'string' ? data.driveWebLink : undefined,
+    createdAtMs,
+  };
+}
+
 export async function fetchUserSyncedDocs(uid: string): Promise<RemoteSyncedDocMeta[]> {
   if (!uid || !isValidFirestoreId(uid)) return [];
   if (!auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified) {
@@ -291,44 +329,62 @@ export async function fetchUserSyncedDocs(uid: string): Promise<RemoteSyncedDocM
     const snap = await getDocs(q);
     const results: RemoteSyncedDocMeta[] = [];
     snap.forEach((docSnap) => {
-      const data = docSnap.data() as Record<string, unknown>;
-      const rawCreated = data.createdAt;
-      let createdAtMs = Date.now();
-      if (rawCreated instanceof Timestamp) {
-        createdAtMs = rawCreated.toMillis();
-      } else if (
-        rawCreated &&
-        typeof rawCreated === 'object' &&
-        'toMillis' in rawCreated &&
-        typeof (rawCreated as { toMillis?: unknown }).toMillis === 'function'
-      ) {
-        createdAtMs = (rawCreated as { toMillis: () => number }).toMillis();
-      }
-      const fmt = String(data.format || 'pdf');
-      const format: RemoteSyncedDocMeta['format'] =
-        fmt === 'docx' || fmt === 'csv' || fmt === 'xlsx' ? fmt : 'pdf';
-      const cat = typeof data.category === 'string' ? data.category : undefined;
-      const category: RemoteSyncedDocMeta['category'] =
-        cat === 'document' || cat === 'id-card' || cat === 'spreadsheet' || cat === 'other'
-          ? cat
-          : undefined;
-      results.push({
-        id: String(data.id || docSnap.id),
-        name: String(data.name || 'Document'),
-        format,
-        category,
-        sizeBytes: typeof data.sizeBytes === 'number' ? data.sizeBytes : 0,
-        syncStatus: 'synced',
-        driveFileId: typeof data.driveFileId === 'string' ? data.driveFileId : undefined,
-        driveWebLink: typeof data.driveWebLink === 'string' ? data.driveWebLink : undefined,
-        createdAtMs,
-      });
+      results.push(
+        mapRemoteSyncedDocSnap({
+          id: docSnap.id,
+          data: () => docSnap.data() as Record<string, unknown>,
+        })
+      );
     });
     results.sort((a, b) => b.createdAtMs - a.createdAtMs);
     return results;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, listPath);
   }
+}
+
+export function subscribeUserSyncedDocs(
+  uid: string,
+  onUpdate: (docs: RemoteSyncedDocMeta[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!uid || !isValidFirestoreId(uid)) return () => {};
+  if (!auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified) {
+    return () => {};
+  }
+
+  const listPath = `users/${uid}/syncedDocs`;
+  const q = query(
+    collection(db, 'users', uid, 'syncedDocs'),
+    where('ownerId', '==', uid),
+    limit(50)
+  );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const results: RemoteSyncedDocMeta[] = [];
+      snap.forEach((docSnap) => {
+        results.push(
+          mapRemoteSyncedDocSnap({
+            id: docSnap.id,
+            data: () => docSnap.data() as Record<string, unknown>,
+          })
+        );
+      });
+      results.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onUpdate(results);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, listPath);
+      } catch (wrapped) {
+        if (onError) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    }
+  );
 }
 
 export async function deleteSyncedDocMetadata(uid: string, docId: string): Promise<void> {

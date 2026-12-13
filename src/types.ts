@@ -145,6 +145,10 @@ export interface ScanBatchFolder {
   pages: ScannedPage[];
   activePageId: string | null;
   cardConfig: CardA4Config;
+  folderId?: string | null;
+  syncStatus?: SyncStatus;
+  driveFileId?: string;
+  driveWebLink?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -185,6 +189,9 @@ export interface SyncSettings {
   googleClientId: string;
   autoSync: boolean;
   keepLocalAfterSync?: boolean;
+  appendSyncSuffix?: boolean;
+  syncScanFolders?: boolean;
+  targetLocalFolderId?: string | null;
   demoMode: boolean;
   simulatedOffline: boolean;
   driveFolderId?: string;

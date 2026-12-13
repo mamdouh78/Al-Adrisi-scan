@@ -335,6 +335,40 @@ export function useAppUpdaterAndInstall() {
 
   useEffect(() => stopPolling, [stopPolling]);
 
+  // When Android waits for "Install unknown apps" permission, re-check native state on resume
+  useEffect(() => {
+    if (!nativeApp || updatePhase !== 'permission-required') return;
+
+    const syncNativeStatus = () => {
+      const status = nativeGetApkUpdateStatus();
+      if (!status) return;
+      setUpdateProgress(status.progress);
+      setUpdatePhase(status.state);
+      if (status.state === 'installing') {
+        setIsApplyingUpdate(false);
+        setUpdateProgress(100);
+      } else if (status.state === 'error') {
+        setIsApplyingUpdate(false);
+        setUpdateError(status.error || 'DOWNLOAD_FAILED');
+      }
+    };
+
+    const onResume = () => {
+      if (document.visibilityState === 'visible') {
+        syncNativeStatus();
+      }
+    };
+
+    window.addEventListener('focus', syncNativeStatus);
+    document.addEventListener('visibilitychange', onResume);
+    const timer = window.setInterval(syncNativeStatus, 1000);
+    return () => {
+      window.removeEventListener('focus', syncNativeStatus);
+      document.removeEventListener('visibilitychange', onResume);
+      window.clearInterval(timer);
+    };
+  }, [nativeApp, updatePhase]);
+
   useEffect(() => {
     const isStandalone =
       nativeApp ||
@@ -643,6 +677,7 @@ export function useAppUpdaterAndInstall() {
             if (status.state === 'installing') {
               stopPolling();
               setUpdateProgress(100);
+              window.setTimeout(() => setIsApplyingUpdate(false), 6000);
             } else if (status.state === 'error') {
               stopPolling();
               setIsApplyingUpdate(false);

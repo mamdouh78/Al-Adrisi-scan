@@ -660,7 +660,11 @@ public class MainActivity extends BridgeActivity {
                 HttpURLConnection conn = null;
                 File outFile = null;
                 try {
-                    File updateDir = new File(getCacheDir(), "updates");
+                    File baseUpdateRoot = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                    if (baseUpdateRoot == null) {
+                        baseUpdateRoot = getCacheDir();
+                    }
+                    File updateDir = new File(baseUpdateRoot, "updates");
                     if (!updateDir.exists()) {
                         updateDir.mkdirs();
                     }
@@ -786,10 +790,26 @@ public class MainActivity extends BridgeActivity {
                 getPackageName() + ".fileprovider",
                 apkFile
             );
-            Intent installIntent = new Intent(Intent.ACTION_VIEW);
-            installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
-            installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(installIntent);
+            try {
+                Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                installIntent.addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                );
+                installIntent.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true);
+                startActivity(installIntent);
+            } catch (Exception primaryEx) {
+                Intent fallbackIntent = new Intent(Intent.ACTION_INSTALL_PACKAGE);
+                fallbackIntent.setData(apkUri);
+                fallbackIntent.addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_ACTIVITY_NEW_TASK
+                );
+                fallbackIntent.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true);
+                startActivity(fallbackIntent);
+            }
         } catch (Exception ex) {
             apkUpdateState = "error";
             apkUpdateError = ex.getMessage() != null ? ex.getMessage() : "Install failed";
@@ -799,13 +819,15 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
-        if (pendingInstallApkFile != null
-            && pendingInstallApkFile.exists()
-            && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-            && getPackageManager().canRequestPackageInstalls()) {
-            File fileToInstall = pendingInstallApkFile;
-            pendingInstallApkFile = null;
-            mainHandler.postDelayed(() -> launchApkInstaller(fileToInstall), 250);
+        if (pendingInstallApkFile != null && pendingInstallApkFile.exists()) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                || getPackageManager().canRequestPackageInstalls()) {
+                File fileToInstall = pendingInstallApkFile;
+                pendingInstallApkFile = null;
+                mainHandler.postDelayed(() -> launchApkInstaller(fileToInstall), 250);
+            } else {
+                apkUpdateState = "permission-required";
+            }
         }
     }
 

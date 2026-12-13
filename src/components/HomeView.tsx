@@ -18,6 +18,7 @@ import {
   ScanLine,
   Search,
   Share2,
+  SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
 import { ToolIcon, VisualToolIconId } from './ToolIcon';
@@ -58,6 +59,7 @@ interface HomeViewProps {
   onPrintPages: () => void;
   onPrintScanBatch: (batchId: string) => void;
   onPrintSavedDoc: (doc: SavedDocumentRecord) => Promise<void>;
+  onEditSavedDoc: (doc: SavedDocumentRecord) => Promise<void>;
   onShareSavedDoc: (doc: SavedDocumentRecord) => void;
   onOpenIdCard: () => void;
   onOpenOcr: () => void;
@@ -87,6 +89,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onPrintPages,
   onPrintScanBatch,
   onPrintSavedDoc,
+  onEditSavedDoc,
   onShareSavedDoc,
   onOpenIdCard,
   onOpenOcr,
@@ -505,6 +508,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     <div className="flex items-center gap-1.5">
                       <FolderOpen className="w-3.5 h-3.5 text-teal-700 shrink-0" />
                       <p className="text-sm font-bold text-slate-900 truncate">{batch.name}</p>
+                      {batch.syncStatus === 'synced' && (
+                        <Cloud className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                      )}
                     </div>
                     <p className="text-xs text-slate-500 mt-0.5 font-mono-num">
                       {batch.pages.length}{' '}
@@ -608,14 +614,26 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
                 <div className="flex items-center gap-1.5 shrink-0">
                   {doc.format === 'pdf' && (
-                    <button
-                      type="button"
-                      onClick={() => onPrintSavedDoc(doc)}
-                      aria-label={isRtl ? 'طباعة' : 'Print'}
-                      className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition-colors cursor-pointer"
-                    >
-                      <Printer className="w-4 h-4 text-teal-700" />
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void onEditSavedDoc(doc)}
+                        aria-label={isRtl ? 'تعديل الصفحات' : 'Edit Pages'}
+                        title={isRtl ? 'تعديل الصفحات' : 'Edit Pages'}
+                        className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition-colors cursor-pointer"
+                      >
+                        <SlidersHorizontal className="w-4 h-4 text-teal-700" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onPrintSavedDoc(doc)}
+                        aria-label={isRtl ? 'طباعة' : 'Print'}
+                        title={isRtl ? 'طباعة' : 'Print'}
+                        className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition-colors cursor-pointer"
+                      >
+                        <Printer className="w-4 h-4 text-teal-700" />
+                      </button>
+                    </>
                   )}
                   <button
                     type="button"
