@@ -79,30 +79,48 @@ jobs:
         shell: bash
         run: echo "ver=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
 
-      - name: Clean stale Windows EXE assets from rolling latest release
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+      - name: Publish to rolling latest GitHub Release (permanent fixed URL)
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          APP_VER: ${{ steps.pkg.outputs.ver }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
-          if gh release view latest >/dev/null 2>&1; then
-            for asset in $(gh release view latest --json assets --jq '.assets[].name' | grep -iE '\.(exe|blockmap)$' || true); do
-              echo "Deleting old Windows asset from latest release: $asset"
-              gh release delete-asset latest "$asset" -y || true
-            done
-          fi
+          RELEASE_BODY=$(cat <<EOF
+          Latest release for **iSCAN v${APP_VER}** — permanent fixed download links (never change between versions):
 
-      - name: Update rolling latest GitHub Release
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: "iSCAN v${{ steps.pkg.outputs.ver }}"
-          body: |
-            Latest automated release for **iSCAN v${{ steps.pkg.outputs.ver }}**:
-            - Android APK: `iscan-latest.apk`
-            - Windows Setup: `iSCAN-Setup-latest.exe`
-          prerelease: false
-          make_latest: true
-          files: dist-desktop/iSCAN-Setup-latest.exe
-          fail_on_unmatched_files: false
+          - **Android (APK)**: https://github.com/${REPO_SLUG}/releases/download/latest/iscan-latest.apk
+          - **Windows (EXE)**: https://github.com/${REPO_SLUG}/releases/download/latest/iSCAN-Setup-latest.exe
+          EOF
+          )
+
+          # Ensure rolling 'latest' release exists without race conditions between parallel APK/EXE workflows
+          for attempt in 1 2 3; do
+            if gh release view latest >/dev/null 2>&1; then
+              break
+            fi
+            gh release create latest \
+              --target "$TARGET_SHA" \
+              --title "iSCAN v${APP_VER}" \
+              --notes "$RELEASE_BODY" \
+              --latest >/dev/null 2>&1 || sleep 3
+          done
+
+          # Overwrite the fixed EXE filename in place (--clobber = zero 404 downtime)
+          gh release upload latest dist-desktop/iSCAN-Setup-latest.exe --clobber
+
+          # Clean up any legacy versioned .exe or .blockmap files if present
+          for asset in $(gh release view latest --json assets --jq '.assets[].name' | grep -iE '\.(exe|blockmap)$' || true); do
+            if [ "$asset" != "iSCAN-Setup-latest.exe" ]; then
+              echo "Removing legacy Windows asset: $asset"
+              gh release delete-asset latest "$asset" -y || true
+            fi
+          done
+
+          # Refresh release title/notes and keep it marked as Latest
+          gh release edit latest \
+            --title "iSCAN v${APP_VER}" \
+            --notes "$RELEASE_BODY" \
+            --latest || true
+

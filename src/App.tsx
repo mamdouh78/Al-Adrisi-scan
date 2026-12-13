@@ -76,6 +76,9 @@ import { useAppUpdaterAndInstall } from './hooks/useAppUpdaterAndInstall';
 import { BrandLogo } from './components/BrandLogo';
 import {
   auth,
+  deleteSyncedDocMetadata,
+  fetchUserSyncedDocs,
+  RemoteSyncedDocMeta,
   saveSyncedDocMetadata,
   setFirestoreNetworkEnabled,
   testFirestoreConnection,
@@ -88,6 +91,7 @@ import {
   clearGoogleSession,
   consumeGoogleRedirectResult,
   createDemoGoogleProfile,
+  downloadDriveFileBlob,
   DRIVE_FOLDER_NAME,
   ensureDriveAppFolder,
   extractTokensFromAuthCallbackUrl,
@@ -97,6 +101,7 @@ import {
   GOOGLE_OAUTH_CONSENT_URL,
   launchHostedMobileAuthIfAvailable,
   launchNativeGoogleAuthDialog,
+  listDriveAppFolderFiles,
   loadSyncSettings,
   runWebMobileAuthRelay,
   saveSyncSettings,
@@ -104,6 +109,7 @@ import {
   signInWithGoogleFirebase,
   signOutGoogleSession,
   subscribeGoogleAuthState,
+  trashDriveFile,
   uploadDocumentToDrive,
 } from './utils/googleDriveSync';
 import { HomeView } from './components/HomeView';
@@ -126,6 +132,37 @@ import { PrintablePageItem, PrintPreviewModal } from './components/PrintPreviewM
 const INITIAL_CARD_POS = getPresetPositions('vertical', 85.6, 54.0, 100);
 
 const MAIN_TABS: MainTab[] = ['home', 'files', 'tools', 'me'];
+
+function getMimeTypeFromFormat(format: SavedDocumentRecord['format']): string {
+  switch (format) {
+    case 'docx':
+      return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    case 'xlsx':
+      return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    case 'csv':
+      return 'text/csv;charset=utf-8;';
+    default:
+      return 'application/pdf';
+  }
+}
+
+function inferFormatFromDriveItem(
+  name: string,
+  mimeType: string
+): SavedDocumentRecord['format'] {
+  const lowerName = name.toLowerCase();
+  const lowerMime = mimeType.toLowerCase();
+  if (lowerName.endsWith('.docx') || lowerMime.includes('wordprocessingml')) {
+    return 'docx';
+  }
+  if (lowerName.endsWith('.xlsx') || lowerMime.includes('spreadsheetml')) {
+    return 'xlsx';
+  }
+  if (lowerName.endsWith('.csv') || lowerMime.includes('text/csv')) {
+    return 'csv';
+  }
+  return 'pdf';
+}
 
 export default function App() {
   const [lang, setLang] = useState<Language>('ar');
@@ -169,12 +206,15 @@ export default function App() {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [isSyncingQueue, setIsSyncingQueue] = useState(false);
+  const [isRefreshingCloud, setIsRefreshingCloud] = useState(false);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [relayDeepLinkUrl, setRelayDeepLinkUrl] = useState<string | null>(null);
   const [relayBusy, setRelayBusy] = useState(false);
   const [relayError, setRelayError] = useState<string | null>(null);
   const appUpdater = useAppUpdaterAndInstall();
+  const lastCloudPullKeyRef = useRef<string | null>(null);
+  const cloudPullInFlightRef = useRef(false);
 
   // Security PIN Lock, PDF Tools Modal & Global Drag-Drop State
   const [pinConfigured, setPinConfigured] = useState<boolean>(() => isPinConfigured());
@@ -546,11 +586,21 @@ export default function App() {
         }
 
         const result = await uploadDocumentToDrive(markSyncing, folderId, user.isDemo);
+        const keepLocal = settings.keepLocalAfterSync !== false || user.isDemo;
         const syncedDoc: SavedDocumentRecord = {
           ...markSyncing,
           syncStatus: 'synced',
           driveFileId: result.driveFileId,
           driveWebLink: result.driveWebLink,
+          ...(keepLocal
+            ? {}
+            : {
+                blob: new Blob([], {
+                  type: markSyncing.mimeType || getMimeTypeFromFormat(markSyncing.format),
+                }),
+                pageDataUrls: undefined,
+                thumbnailUrl: undefined,
+              }),
         };
         await putSavedDocument(syncedDoc);
         setSavedDocs((prev) => prev.map((d) => (d.id === docId ? syncedDoc : d)));
@@ -610,6 +660,215 @@ export default function App() {
       }
     }
   }, [effectiveOnline, googleUser, syncSettings.autoSync, savedDocs, isSyncingQueue, syncAllQueued]);
+
+  const pullCloudSyncedDocs = useCallback(
+    async (manual = false) => {
+      const user = googleUserRef.current;
+      const settings = syncSettingsRef.current;
+      const online =
+        (typeof navigator === 'undefined' || navigator.onLine) && !settings.simulatedOffline;
+      if (!user || user.isDemo || !user.uid || !online) return;
+      if (cloudPullInFlightRef.current) return;
+
+      cloudPullInFlightRef.current = true;
+      setIsRefreshingCloud(true);
+      try {
+        const firestoreDocs = await fetchUserSyncedDocs(user.uid).catch(
+          (): RemoteSyncedDocMeta[] => []
+        );
+
+        let driveDocs: RemoteSyncedDocMeta[] = [];
+        if (getInMemoryToken()) {
+          try {
+            let folderId = settings.driveFolderId;
+            if (!folderId || folderId.startsWith('demo-')) {
+              folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, false);
+              updateSyncSettings((prev) => ({ ...prev, driveFolderId: folderId }));
+            }
+            const files = await listDriveAppFolderFiles(folderId);
+            driveDocs = files.map((f) => {
+              const fmt = inferFormatFromDriveItem(f.name, f.mimeType);
+              return {
+                id: `drive-${f.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 110)}`,
+                name: f.name,
+                format: fmt,
+                category: fmt === 'csv' || fmt === 'xlsx' ? 'spreadsheet' : 'document',
+                sizeBytes: f.sizeBytes,
+                syncStatus: 'synced',
+                driveFileId: f.id,
+                driveWebLink: f.webViewLink,
+                createdAtMs: f.createdTimeMs,
+              };
+            });
+          } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : '';
+            if (msg === 'SESSION_EXPIRED' || msg === 'DRIVE_CONSENT_REQUIRED') {
+              setGoogleUser((prev) => (prev ? { ...prev, driveAuthorized: false } : prev));
+            }
+          }
+        }
+
+        // Deduplicate Firestore + Drive items by ID or driveFileId
+        const combinedRemote: RemoteSyncedDocMeta[] = [];
+        const seenIds = new Set<string>();
+        const seenDriveIds = new Set<string>();
+
+        for (const item of [...firestoreDocs, ...driveDocs]) {
+          if (seenIds.has(item.id)) continue;
+          if (item.driveFileId && seenDriveIds.has(item.driveFileId)) continue;
+          seenIds.add(item.id);
+          if (item.driveFileId) seenDriveIds.add(item.driveFileId);
+          combinedRemote.push(item);
+        }
+
+        if (combinedRemote.length === 0) {
+          if (manual) {
+            showNotice(
+              lang === 'ar'
+                ? 'لا توجد ملفات متزامنة في السحابة حالياً'
+                : 'No synced cloud files found'
+            );
+          }
+          return;
+        }
+
+        let addedCount = 0;
+        setSavedDocs((prev) => {
+          const next = prev.map((localDoc) => {
+            const match = combinedRemote.find(
+              (r) =>
+                r.id === localDoc.id ||
+                (r.driveFileId && localDoc.driveFileId && r.driveFileId === localDoc.driveFileId)
+            );
+            if (!match) return localDoc;
+            return {
+              ...localDoc,
+              name: localDoc.blob.size === 0 ? match.name : localDoc.name,
+              syncStatus: 'synced' as const,
+              driveFileId: match.driveFileId ?? localDoc.driveFileId,
+              driveWebLink: match.driveWebLink ?? localDoc.driveWebLink,
+              sizeBytes: localDoc.sizeBytes || match.sizeBytes,
+            };
+          });
+
+          for (const remote of combinedRemote) {
+            const existsLocally = next.some(
+              (d) =>
+                d.id === remote.id ||
+                (remote.driveFileId && d.driveFileId === remote.driveFileId)
+            );
+            if (!existsLocally) {
+              addedCount += 1;
+              next.push({
+                id: remote.id,
+                name: remote.name,
+                format: remote.format,
+                category:
+                  remote.category ??
+                  (remote.format === 'csv' || remote.format === 'xlsx'
+                    ? 'spreadsheet'
+                    : 'document'),
+                mimeType: getMimeTypeFromFormat(remote.format),
+                blob: new Blob([], { type: getMimeTypeFromFormat(remote.format) }),
+                sizeBytes: remote.sizeBytes,
+                syncStatus: 'synced',
+                driveFileId: remote.driveFileId,
+                driveWebLink: remote.driveWebLink,
+                createdAt: remote.createdAtMs,
+              });
+            }
+          }
+
+          next.sort((a, b) => b.createdAt - a.createdAt);
+          return next;
+        });
+
+        if (manual || addedCount > 0) {
+          showNotice(
+            addedCount > 0
+              ? lang === 'ar'
+                ? `تمت مزامنة ${addedCount} ملف من السحابة`
+                : `Synced ${addedCount} file(s) from cloud`
+              : lang === 'ar'
+                ? 'ملفات السحابة محدّثة بالفعل'
+                : 'Cloud files are up to date'
+          );
+        }
+      } finally {
+        cloudPullInFlightRef.current = false;
+        setIsRefreshingCloud(false);
+      }
+    },
+    [lang, showNotice, updateSyncSettings]
+  );
+
+  useEffect(() => {
+    if (!effectiveOnline || !googleUser || googleUser.isDemo || !googleUser.uid) return;
+    const pullKey = `${googleUser.uid}:${googleUser.driveAuthorized ? 'drive' : 'meta'}`;
+    if (lastCloudPullKeyRef.current === pullKey) return;
+    lastCloudPullKeyRef.current = pullKey;
+    void pullCloudSyncedDocs(false);
+  }, [effectiveOnline, googleUser, pullCloudSyncedDocs]);
+
+  const ensureDocBlobReady = useCallback(
+    async (doc: SavedDocumentRecord): Promise<SavedDocumentRecord | null> => {
+      if (doc.blob && doc.blob.size > 0) {
+        return doc;
+      }
+      if (!doc.driveFileId) {
+        showNotice(
+          lang === 'ar'
+            ? 'تعذّر العثور على محتوى هذا الملف محلياً أو على Drive'
+            : 'File content is unavailable locally and has no Drive link'
+        );
+        return null;
+      }
+      if (!getInMemoryToken()) {
+        if (doc.driveWebLink) {
+          showNotice(
+            lang === 'ar'
+              ? 'جاري فتح الملف في Google Drive — فعّل تصريح Drive للتحميل والطباعة داخل التطبيق'
+              : 'Opening in Google Drive — authorize Drive for direct download & print'
+          );
+          void openExternalUrl(doc.driveWebLink);
+        } else {
+          showNotice(
+            lang === 'ar'
+              ? 'يرجى تفعيل تصريح Google Drive من شاشة المزامنة لتحميل هذا الملف'
+              : 'Please authorize Google Drive in Sync Settings to download this file'
+          );
+        }
+        return null;
+      }
+
+      showNotice(
+        lang === 'ar'
+          ? 'جاري تحميل الملف المتزامن من Google Drive...'
+          : 'Downloading synced file from Google Drive...'
+      );
+      try {
+        const downloadedBlob = await downloadDriveFileBlob(doc.driveFileId);
+        const hydrated: SavedDocumentRecord = {
+          ...doc,
+          mimeType: downloadedBlob.type || doc.mimeType || getMimeTypeFromFormat(doc.format),
+          blob: downloadedBlob,
+          sizeBytes: downloadedBlob.size || doc.sizeBytes,
+          syncStatus: 'synced',
+        };
+        await putSavedDocument(hydrated);
+        setSavedDocs((prev) => prev.map((d) => (d.id === hydrated.id ? hydrated : d)));
+        return hydrated;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg === 'SESSION_EXPIRED' || msg === 'DRIVE_CONSENT_REQUIRED') {
+          setGoogleUser((prev) => (prev ? { ...prev, driveAuthorized: false } : prev));
+        }
+        showNotice(formatGoogleAuthError(err, lang));
+        return null;
+      }
+    },
+    [lang, showNotice]
+  );
 
   const lastNativeAuthUrlRef = useRef<string | null>(null);
   const completeNativeAuthCallback = useCallback(
@@ -762,7 +1021,15 @@ export default function App() {
   const handleSignOut = useCallback(() => {
     clearGoogleSession();
     void signOutGoogleSession();
+    lastCloudPullKeyRef.current = null;
     setGoogleUser(null);
+    const cloudOnlyIds = savedDocsRef.current
+      .filter((d) => d.blob.size === 0 && Boolean(d.driveFileId))
+      .map((d) => d.id);
+    for (const id of cloudOnlyIds) {
+      void removeSavedDocument(id);
+    }
+    setSavedDocs((prev) => prev.filter((d) => d.blob.size > 0 || !d.driveFileId));
     showNotice(lang === 'ar' ? 'تم تسجيل الخروج من حساب Google' : 'Signed out of Google Account');
   }, [lang, showNotice]);
 
@@ -901,10 +1168,73 @@ export default function App() {
     [effectiveOnline, uploadSingleDoc]
   );
 
-  const handleDeleteDoc = useCallback(async (docId: string) => {
-    await removeSavedDocument(docId);
-    setSavedDocs((prev) => prev.filter((d) => d.id !== docId));
-  }, []);
+  const handleMakeDocCloudOnly = useCallback(
+    async (docId: string) => {
+      const existing = savedDocsRef.current.find((d) => d.id === docId);
+      if (!existing) return;
+      if (existing.syncStatus !== 'synced' || !existing.driveFileId) {
+        showNotice(
+          isRtl
+            ? 'قم بمزامنة الملف مع السحابة أولاً حتى لا تفقد بياناته قبل حذفه من الجهاز'
+            : 'Sync this file to the cloud first before removing the local copy'
+        );
+        return;
+      }
+      const cloudOnlyDoc: SavedDocumentRecord = {
+        ...existing,
+        blob: new Blob([], {
+          type: existing.mimeType || getMimeTypeFromFormat(existing.format),
+        }),
+        pageDataUrls: undefined,
+        thumbnailUrl: undefined,
+        syncStatus: 'synced',
+      };
+      await putSavedDocument(cloudOnlyDoc);
+      setSavedDocs((prev) => prev.map((d) => (d.id === docId ? cloudOnlyDoc : d)));
+      showNotice(
+        isRtl
+          ? 'تمت إزالة النسخة من الجهاز وإبقاؤها في السحابة فقط لتوفير المساحة'
+          : 'Removed local copy — file kept safely in cloud'
+      );
+    },
+    [isRtl, showNotice]
+  );
+
+  const handleKeepDocLocally = useCallback(
+    async (doc: SavedDocumentRecord) => {
+      const ready = await ensureDocBlobReady(doc);
+      if (ready) {
+        showNotice(
+          isRtl
+            ? 'تم حفظ نسخة من الملف على الجهاز للفتح بدون إنترنت'
+            : 'Saved a local copy on this device for offline access'
+        );
+      }
+    },
+    [ensureDocBlobReady, isRtl, showNotice]
+  );
+
+  const handleDeleteDoc = useCallback(
+    async (docId: string, scope: 'everywhere' | 'local-only' = 'everywhere') => {
+      if (scope === 'local-only') {
+        await handleMakeDocCloudOnly(docId);
+        return;
+      }
+      const existing = savedDocsRef.current.find((d) => d.id === docId);
+      await removeSavedDocument(docId);
+      setSavedDocs((prev) => prev.filter((d) => d.id !== docId));
+      const user = googleUserRef.current;
+      if (user && !user.isDemo && effectiveOnlineRef.current) {
+        if (user.uid) {
+          void deleteSyncedDocMetadata(user.uid, docId).catch(() => {});
+        }
+        if (existing?.driveFileId && getInMemoryToken()) {
+          void trashDriveFile(existing.driveFileId).catch(() => {});
+        }
+      }
+    },
+    [handleMakeDocCloudOnly]
+  );
 
   const handleCreateFolder = useCallback((name: string) => {
     const folder: DocumentFolder = {
@@ -934,6 +1264,16 @@ export default function App() {
       const updated: SavedDocumentRecord = { ...existing, name: newName };
       await putSavedDocument(updated);
       setSavedDocs((prev) => prev.map((d) => (d.id === docId ? updated : d)));
+      const user = googleUserRef.current;
+      if (
+        user &&
+        !user.isDemo &&
+        user.uid &&
+        effectiveOnlineRef.current &&
+        updated.syncStatus === 'synced'
+      ) {
+        void saveSyncedDocMetadata(user.uid, updated).catch(() => {});
+      }
       showNotice(isRtl ? 'تم تغيير اسم الملف بنجاح' : 'File renamed successfully');
     },
     [isRtl, showNotice]
@@ -1378,11 +1718,13 @@ export default function App() {
 
   const handleProtectedDocAction = useCallback(
     (doc: SavedDocumentRecord, action: 'download' | 'share') => {
-      const run = () => {
+      const run = async () => {
+        const readyDoc = await ensureDocBlobReady(doc);
+        if (!readyDoc) return;
         if (action === 'share') {
-          void shareBlobOrDownload(doc.blob, doc.name);
+          await shareBlobOrDownload(readyDoc.blob, readyDoc.name);
         } else {
-          triggerBlobDownload(doc.blob, doc.name);
+          triggerBlobDownload(readyDoc.blob, readyDoc.name);
         }
       };
 
@@ -1392,14 +1734,14 @@ export default function App() {
           title: isRtl ? 'ملف محمي — أدخل رمز PIN للمتابعة' : 'Locked File — Enter PIN',
           onUnlocked: () => {
             setPinModal(null);
-            run();
+            void run();
           },
         });
       } else {
-        run();
+        void run();
       }
     },
-    [isRtl]
+    [ensureDocBlobReady, isRtl]
   );
 
   const recordPageSnapshot = useCallback((id: string, groupKey?: string) => {
@@ -2241,17 +2583,19 @@ export default function App() {
           return;
         }
         if (doc.format === 'pdf') {
+          const readyDoc = await ensureDocBlobReady(doc);
+          if (!readyDoc) return;
           showNotice(
             isRtl ? 'جاري تجهيز صفحات PDF للطباعة...' : 'Preparing PDF pages for printing...'
           );
           try {
-            const rendered = await renderPdfToImages(doc.blob, { scale: 2.0, maxPages: 40 });
+            const rendered = await renderPdfToImages(readyDoc.blob, { scale: 2.0, maxPages: 40 });
             if (rendered.length > 0) {
               setPrintModalData({
-                title: doc.name,
+                title: readyDoc.name,
                 pages: rendered.map((r, idx) => ({
-                  id: `${doc.id}-${idx}`,
-                  title: `${doc.name} - ${idx + 1}`,
+                  id: `${readyDoc.id}-${idx}`,
+                  title: `${readyDoc.name} - ${idx + 1}`,
                   url: r.dataUrl,
                 })),
                 isCardA4: false,
@@ -2282,7 +2626,7 @@ export default function App() {
         await executePrint();
       }
     },
-    [isRtl, showNotice]
+    [ensureDocBlobReady, isRtl, showNotice]
   );
 
   useEffect(() => {
@@ -2857,6 +3201,7 @@ export default function App() {
             onPrintPages={() => triggerPrint('pages')}
             onPrintScanBatch={handlePrintScanBatch}
             onPrintSavedDoc={handlePrintSavedDoc}
+            onShareSavedDoc={(doc) => handleProtectedDocAction(doc, 'share')}
             onOpenIdCard={() => openWorkspace('card-a4')}
             onOpenOcr={() => {
               setOcrOutputMode('word');
@@ -2889,6 +3234,8 @@ export default function App() {
             folders={folders}
             googleUser={googleUser}
             effectiveOnline={effectiveOnline}
+            keepLocalAfterSync={syncSettings.keepLocalAfterSync !== false}
+            isRefreshingCloud={isRefreshingCloud}
             initialSearch={filesSearchSeed}
             pinConfigured={pinConfigured}
             onImportPhotos={handleImportPhotosFromHomeOrTools}
@@ -2908,6 +3255,9 @@ export default function App() {
               openWorkspace('edit');
             }}
             onUploadSingleDoc={uploadSingleDoc}
+            onRefreshCloud={() => pullCloudSyncedDocs(true)}
+            onMakeDocCloudOnly={handleMakeDocCloudOnly}
+            onKeepDocLocally={handleKeepDocLocally}
             onRecompressDoc={async (id, lvl) => {
               await handleRecompressDoc(id, lvl);
             }}
@@ -3227,6 +3577,7 @@ export default function App() {
             isOnline={isOnline}
             savedDocs={savedDocs}
             isSyncingQueue={isSyncingQueue}
+            isRefreshingCloud={isRefreshingCloud}
             isSigningInGoogle={isSigningInGoogle}
             authError={authError}
             onUpdateSettings={(updater) => {
@@ -3239,6 +3590,10 @@ export default function App() {
             onSignOut={handleSignOut}
             onUploadSingleDoc={uploadSingleDoc}
             onSyncAllQueued={syncAllQueued}
+            onRefreshCloud={() => pullCloudSyncedDocs(true)}
+            onDownloadDoc={(doc) => handleProtectedDocAction(doc, 'download')}
+            onMakeDocCloudOnly={handleMakeDocCloudOnly}
+            onKeepDocLocally={handleKeepDocLocally}
             onRecompressDoc={async (id, lvl) => {
               await handleRecompressDoc(id, lvl);
             }}
@@ -3319,7 +3674,7 @@ export default function App() {
         <PdfToolsModal
           lang={lang}
           initialMode={pdfToolsModal}
-          savedPdfs={savedDocs.filter((d) => d.format === 'pdf')}
+          savedPdfs={savedDocs.filter((d) => d.format === 'pdf' && d.blob.size > 0)}
           onClose={() => setPdfToolsModal(null)}
           onSaveMergedOrExtractedPdf={async (filename, blob, sizeBytes, pageDataUrls) => {
             await persistExportedRecord({

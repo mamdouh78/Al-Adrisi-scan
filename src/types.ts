@@ -184,6 +184,7 @@ export interface GoogleUserProfile {
 export interface SyncSettings {
   googleClientId: string;
   autoSync: boolean;
+  keepLocalAfterSync?: boolean;
   demoMode: boolean;
   simulatedOffline: boolean;
   driveFolderId?: string;

@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, User } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   disableNetwork,
   doc,
   enableNetwork,
@@ -14,6 +15,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
 } from 'firebase/firestore';
@@ -256,6 +258,90 @@ export async function saveSyncedDocMetadata(
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export interface RemoteSyncedDocMeta {
+  id: string;
+  name: string;
+  format: 'pdf' | 'docx' | 'csv' | 'xlsx';
+  category?: 'document' | 'id-card' | 'spreadsheet' | 'other';
+  sizeBytes: number;
+  syncStatus: 'local' | 'queued' | 'syncing' | 'synced' | 'error';
+  driveFileId?: string;
+  driveWebLink?: string;
+  createdAtMs: number;
+}
+
+export async function fetchUserSyncedDocs(uid: string): Promise<RemoteSyncedDocMeta[]> {
+  if (!uid || !isValidFirestoreId(uid)) return [];
+  if (!auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified) {
+    return [];
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return [];
+  await setFirestoreNetworkEnabled(true);
+
+  const listPath = `users/${uid}/syncedDocs`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'syncedDocs'),
+      where('ownerId', '==', uid),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    const results: RemoteSyncedDocMeta[] = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() as Record<string, unknown>;
+      const rawCreated = data.createdAt;
+      let createdAtMs = Date.now();
+      if (rawCreated instanceof Timestamp) {
+        createdAtMs = rawCreated.toMillis();
+      } else if (
+        rawCreated &&
+        typeof rawCreated === 'object' &&
+        'toMillis' in rawCreated &&
+        typeof (rawCreated as { toMillis?: unknown }).toMillis === 'function'
+      ) {
+        createdAtMs = (rawCreated as { toMillis: () => number }).toMillis();
+      }
+      const fmt = String(data.format || 'pdf');
+      const format: RemoteSyncedDocMeta['format'] =
+        fmt === 'docx' || fmt === 'csv' || fmt === 'xlsx' ? fmt : 'pdf';
+      const cat = typeof data.category === 'string' ? data.category : undefined;
+      const category: RemoteSyncedDocMeta['category'] =
+        cat === 'document' || cat === 'id-card' || cat === 'spreadsheet' || cat === 'other'
+          ? cat
+          : undefined;
+      results.push({
+        id: String(data.id || docSnap.id),
+        name: String(data.name || 'Document'),
+        format,
+        category,
+        sizeBytes: typeof data.sizeBytes === 'number' ? data.sizeBytes : 0,
+        syncStatus: 'synced',
+        driveFileId: typeof data.driveFileId === 'string' ? data.driveFileId : undefined,
+        driveWebLink: typeof data.driveWebLink === 'string' ? data.driveWebLink : undefined,
+        createdAtMs,
+      });
+    });
+    results.sort((a, b) => b.createdAtMs - a.createdAtMs);
+    return results;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, listPath);
+  }
+}
+
+export async function deleteSyncedDocMetadata(uid: string, docId: string): Promise<void> {
+  if (!uid || !isValidFirestoreId(uid) || !isValidFirestoreId(docId)) return;
+  if (!auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  await setFirestoreNetworkEnabled(true);
+
+  const docPath = `users/${uid}/syncedDocs/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'syncedDocs', docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
   }
 }
 

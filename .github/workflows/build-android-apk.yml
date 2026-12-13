@@ -206,30 +206,47 @@ jobs:
         with:
           files: dist-apk/iscan-latest.apk
 
-      - name: Clean stale APK assets from rolling latest release
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+      - name: Publish to rolling latest GitHub Release (permanent fixed URL)
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          APP_VER: ${{ env.APP_VER }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
-          if gh release view latest >/dev/null 2>&1; then
-            for asset in $(gh release view latest --json assets --jq '.assets[].name' | grep -i '\.apk$' || true); do
-              echo "Deleting old APK asset from latest release: $asset"
-              gh release delete-asset latest "$asset" -y || true
-            done
-          fi
+          RELEASE_BODY=$(cat <<EOF
+          Latest release for **iSCAN v${APP_VER}** — permanent fixed download links (never change between versions):
 
-      - name: Update rolling latest GitHub Release (permanent download link)
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: "iSCAN v${{ env.APP_VER }}"
-          body: |
-            Latest automated release for **iSCAN v${{ env.APP_VER }}**:
-            - Android APK: `iscan-latest.apk`
-            - Windows Setup: `iSCAN-Setup-latest.exe`
-          prerelease: false
-          make_latest: true
-          files: |
-            dist-apk/iscan-latest.apk
-          fail_on_unmatched_files: false
+          - **Android (APK)**: https://github.com/${REPO_SLUG}/releases/download/latest/iscan-latest.apk
+          - **Windows (EXE)**: https://github.com/${REPO_SLUG}/releases/download/latest/iSCAN-Setup-latest.exe
+          EOF
+          )
+
+          # Ensure rolling 'latest' release exists without race conditions between parallel APK/EXE workflows
+          for attempt in 1 2 3; do
+            if gh release view latest >/dev/null 2>&1; then
+              break
+            fi
+            gh release create latest \
+              --target "$TARGET_SHA" \
+              --title "iSCAN v${APP_VER}" \
+              --notes "$RELEASE_BODY" \
+              --latest >/dev/null 2>&1 || sleep 3
+          done
+
+          # Overwrite the fixed APK filename in place (--clobber = zero 404 downtime)
+          gh release upload latest dist-apk/iscan-latest.apk --clobber
+
+          # Clean up any legacy versioned .apk files if present, leaving only iscan-latest.apk
+          for asset in $(gh release view latest --json assets --jq '.assets[].name' | grep -i '\.apk$' || true); do
+            if [ "$asset" != "iscan-latest.apk" ]; then
+              echo "Removing legacy APK asset: $asset"
+              gh release delete-asset latest "$asset" -y || true
+            fi
+          done
+
+          # Refresh release title/notes and keep it marked as Latest
+          gh release edit latest \
+            --title "iSCAN v${APP_VER}" \
+            --notes "$RELEASE_BODY" \
+            --latest || true
+

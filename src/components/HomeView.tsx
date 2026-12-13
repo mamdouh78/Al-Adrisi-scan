@@ -36,7 +36,7 @@ import {
   ScanBatchFolder,
   ScannedPage,
 } from '../types';
-import { formatBytes, shareBlobOrDownload } from '../utils/exportUtils';
+import { formatBytes } from '../utils/exportUtils';
 
 interface HomeViewProps {
   lang: Language;
@@ -58,6 +58,7 @@ interface HomeViewProps {
   onPrintPages: () => void;
   onPrintScanBatch: (batchId: string) => void;
   onPrintSavedDoc: (doc: SavedDocumentRecord) => Promise<void>;
+  onShareSavedDoc: (doc: SavedDocumentRecord) => void;
   onOpenIdCard: () => void;
   onOpenOcr: () => void;
   onOpenExport: () => void;
@@ -86,6 +87,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onPrintPages,
   onPrintScanBatch,
   onPrintSavedDoc,
+  onShareSavedDoc,
   onOpenIdCard,
   onOpenOcr,
   onOpenExport,
@@ -184,12 +186,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
   );
   const activeBatchName = scanBatches.find((b) => b.id === activeBatchId)?.name ?? null;
 
-  const handleShareDoc = async (doc: SavedDocumentRecord) => {
+  const handleShareDoc = (doc: SavedDocumentRecord) => {
     if (doc.isLocked) {
       onOpenFiles();
       return;
     }
-    await shareBlobOrDownload(doc.blob, doc.name);
+    onShareSavedDoc(doc);
   };
 
   return (
@@ -592,9 +594,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       {new Date(doc.createdAt).toLocaleDateString(isRtl ? 'ar-EG' : 'en-US')} ·{' '}
                       {formatBytes(doc.sizeBytes)}
                       {doc.syncStatus === 'synced'
-                        ? isRtl
-                          ? ' · في Drive'
-                          : ' · Synced'
+                        ? doc.blob.size === 0 && doc.driveFileId
+                          ? isRtl
+                            ? ' · متزامن (سحابي)'
+                            : ' · Cloud Synced'
+                          : isRtl
+                            ? ' · في Drive'
+                            : ' · Synced'
                         : ''}
                     </p>
                   </div>

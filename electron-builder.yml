@@ -30,3 +30,4 @@ nsis:
   installerHeaderIcon: desktop-assets/icon.ico
   uninstallDisplayName: iSCAN
   deleteAppDataOnUninstall: false
+  differentialPackage: false

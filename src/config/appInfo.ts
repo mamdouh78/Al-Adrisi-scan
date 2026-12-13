@@ -11,6 +11,23 @@ export const DEFAULT_GITHUB_REPO =
     ? __GITHUB_REPO__.trim()
     : 'mamdouh78/Al-Adrisi-scan';
 
+export interface FixedAppDownloadUrls {
+  repo: string;
+  apkUrl: string;
+  exeUrl: string;
+  latestReleasePageUrl: string;
+}
+
+export function getFixedDownloadUrls(repoInput?: string): FixedAppDownloadUrls {
+  const repo = normalizeGithubRepoSlug(repoInput || '') || DEFAULT_GITHUB_REPO;
+  return {
+    repo,
+    apkUrl: `https://github.com/${repo}/releases/download/latest/iscan-latest.apk`,
+    exeUrl: `https://github.com/${repo}/releases/download/latest/iSCAN-Setup-latest.exe`,
+    latestReleasePageUrl: `https://github.com/${repo}/releases/tag/latest`,
+  };
+}
+
 const GITHUB_REPO_STORAGE_KEY = 'al_idrisi_github_repo_v1';
 
 export function normalizeGithubRepoSlug(raw: string): string {

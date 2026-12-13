@@ -18,6 +18,7 @@ import {
   Info,
   Lock,
   MessageSquare,
+  Monitor,
   PlusCircle,
   QrCode,
   RefreshCw,
@@ -42,6 +43,8 @@ import {
   APP_VERSION,
   DESIGNER_CREDIT_AR,
   DESIGNER_CREDIT_EN,
+  getFixedDownloadUrls,
+  loadGithubRepo,
 } from '../config/appInfo';
 import {
   GoogleUserProfile,
@@ -159,6 +162,20 @@ export const MeView: React.FC<MeViewProps> = ({
   const [apiBaseSaved, setApiBaseSaved] = useState(false);
   const [showIOSInstallGuide, setShowIOSInstallGuide] = useState(false);
   const [copiedAuthHost, setCopiedAuthHost] = useState(false);
+  const [copiedDownloadKey, setCopiedDownloadKey] = useState<'apk' | 'exe' | null>(null);
+  const fixedDownloadUrls = getFixedDownloadUrls(loadGithubRepo());
+
+  const handleCopyDownloadUrl = (key: 'apk' | 'exe', url: string) => {
+    try {
+      void navigator.clipboard?.writeText(url);
+      setCopiedDownloadKey(key);
+      window.setTimeout(() => {
+        setCopiedDownloadKey((prev) => (prev === key ? null : prev));
+      }, 2200);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const updatesSectionRef = useRef<HTMLDivElement | null>(null);
   const aboutSectionRef = useRef<HTMLDivElement | null>(null);
@@ -1005,6 +1022,136 @@ export const MeView: React.FC<MeViewProps> = ({
             </p>
           </div>
         )}
+
+        {/* Permanent Fixed Direct Download Links (Same URL for every version) */}
+        <div className="pt-3 border-t border-slate-100 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-bold text-slate-800">
+              {isRtl
+                ? 'روابط التحميل المباشرة الثابتة (نفس الرابط لكل إصدار)'
+                : 'Permanent Fixed Download Links (Same URL for Every Version)'}
+            </p>
+          </div>
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            {isRtl
+              ? 'هذه الروابط ثابتة ولا تتغير مع التحديثات؛ عند صدور أي نسخة جديدة (مثل 1.7.13) يُحدّث الملف تلقائياً على نفس الرابط.'
+              : 'These URLs stay identical across releases (e.g. 1.7.12 → 1.7.13) and always serve the latest build.'}
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {/* Android APK Fixed Link */}
+            <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Smartphone className="w-4 h-4 text-teal-700 shrink-0" />
+                  <span className="text-xs font-bold text-slate-900 truncate">
+                    {isRtl ? 'نسخة أندرويد (APK)' : 'Android App (APK)'}
+                  </span>
+                </div>
+                <span className="text-[10px] font-mono-num text-teal-700 font-semibold shrink-0">
+                  iscan-latest.apk
+                </span>
+              </div>
+              <p
+                dir="ltr"
+                className="text-[10px] font-mono text-slate-600 bg-white border border-slate-200 rounded-lg px-2 py-1.5 truncate select-all"
+                title={fixedDownloadUrls.apkUrl}
+              >
+                {fixedDownloadUrls.apkUrl}
+              </p>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleCopyDownloadUrl('apk', fixedDownloadUrls.apkUrl)}
+                  className="flex-1 min-h-[36px] px-2.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {copiedDownloadKey === 'apk' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-teal-700" />
+                      <span>{isRtl ? 'تم النسخ' : 'Copied'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5 text-slate-500" />
+                      <span>{isRtl ? 'نسخ الرابط' : 'Copy Link'}</span>
+                    </>
+                  )}
+                </button>
+                <a
+                  href={fixedDownloadUrls.apkUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => {
+                    if (hasAndroidNativeBridge()) {
+                      e.preventDefault();
+                      openExternalUrl(fixedDownloadUrls.apkUrl);
+                    }
+                  }}
+                  className="min-h-[36px] px-3 rounded-lg bg-teal-700 hover:bg-teal-600 text-white text-[11px] font-semibold flex items-center justify-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{isRtl ? 'تحميل' : 'Download'}</span>
+                </a>
+              </div>
+            </div>
+
+            {/* Windows EXE Fixed Link */}
+            <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Monitor className="w-4 h-4 text-teal-700 shrink-0" />
+                  <span className="text-xs font-bold text-slate-900 truncate">
+                    {isRtl ? 'نسخة ويندوز (EXE)' : 'Windows Setup (EXE)'}
+                  </span>
+                </div>
+                <span className="text-[10px] font-mono-num text-teal-700 font-semibold shrink-0">
+                  iSCAN-Setup-latest.exe
+                </span>
+              </div>
+              <p
+                dir="ltr"
+                className="text-[10px] font-mono text-slate-600 bg-white border border-slate-200 rounded-lg px-2 py-1.5 truncate select-all"
+                title={fixedDownloadUrls.exeUrl}
+              >
+                {fixedDownloadUrls.exeUrl}
+              </p>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleCopyDownloadUrl('exe', fixedDownloadUrls.exeUrl)}
+                  className="flex-1 min-h-[36px] px-2.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {copiedDownloadKey === 'exe' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-teal-700" />
+                      <span>{isRtl ? 'تم النسخ' : 'Copied'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5 text-slate-500" />
+                      <span>{isRtl ? 'نسخ الرابط' : 'Copy Link'}</span>
+                    </>
+                  )}
+                </button>
+                <a
+                  href={fixedDownloadUrls.exeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => {
+                    if (hasAndroidNativeBridge()) {
+                      e.preventDefault();
+                      openExternalUrl(fixedDownloadUrls.exeUrl);
+                    }
+                  }}
+                  className="min-h-[36px] px-3 rounded-lg bg-teal-700 hover:bg-teal-600 text-white text-[11px] font-semibold flex items-center justify-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{isRtl ? 'تحميل' : 'Download'}</span>
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* App Identity, Version & Eng. Mamdouh Idris Logo Showcase */}

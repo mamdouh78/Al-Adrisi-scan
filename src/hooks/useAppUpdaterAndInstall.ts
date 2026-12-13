@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
 import {
   APP_VERSION,
+  getFixedDownloadUrls,
   isNewerVersion,
   loadGithubRepo,
   normalizeGithubRepoSlug,
@@ -262,9 +263,8 @@ async function queryGithubUpdates(
       } else if (!bestVersion || rateLimited) {
         bestVersion = branchVersion;
         if (isNewerVersion(branchVersion, APP_VERSION) && !bestUrl) {
-          bestUrl = preferApk
-            ? `https://github.com/${targetRepo}/releases/download/latest/iscan-latest.apk`
-            : `https://github.com/${targetRepo}/releases/download/latest/iSCAN-Setup-latest.exe`;
+          const fixedUrls = getFixedDownloadUrls(targetRepo);
+          bestUrl = preferApk ? fixedUrls.apkUrl : fixedUrls.exeUrl;
         }
       }
     }
@@ -769,6 +769,7 @@ export function useAppUpdaterAndInstall() {
     isInstallable: !!deferredPrompt,
     isInstalled,
     isIOS,
+    githubRepo,
     installApp,
   };
 }
