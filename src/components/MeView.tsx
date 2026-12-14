@@ -182,9 +182,9 @@ export const MeView: React.FC<MeViewProps> = ({
 
   const handleCopyShareUrl = async () => {
     try {
-      const shareUrl = typeof window !== 'undefined' ? window.location.origin : '';
-      if (shareUrl) {
-        await navigator.clipboard?.writeText(shareUrl);
+      const downloadUrl = fixedDownloadUrls.apkUrl;
+      if (downloadUrl) {
+        await navigator.clipboard?.writeText(downloadUrl);
         setCopiedShareUrl(true);
         window.setTimeout(() => setCopiedShareUrl(false), 2200);
       }
@@ -194,13 +194,13 @@ export const MeView: React.FC<MeViewProps> = ({
   };
 
   const handleShareApp = async () => {
-    const shareUrl = typeof window !== 'undefined' ? window.location.origin : '';
+    const downloadUrl = fixedDownloadUrls.apkUrl;
     const shareData = {
       title: isRtl ? 'iSCAN - مسح ذكى فائق السرعه' : 'iSCAN — Fast Smart Scanner',
       text: isRtl
-        ? 'تطبيق iSCAN — مسح ضوئي ذكي، قص تلقائي للحواف وفلاتر احترافية للأرشيف.'
-        : 'iSCAN App — Smart document scanner, auto edge crop & pro filters.',
-      url: shareUrl,
+        ? 'حمل تطبيق iSCAN — مسح ضوئي ذكي، قص تلقائي للحواف وفلاتر احترافية للأرشيف.'
+        : 'Download iSCAN App — Smart document scanner, auto edge crop & pro filters.',
+      url: downloadUrl,
     };
     if (navigator.share) {
       try {
@@ -904,6 +904,19 @@ export const MeView: React.FC<MeViewProps> = ({
           )}
         </div>
 
+        {/* Android Update Conflict FAQ Notice */}
+        <div className="p-3 rounded-2xl bg-sky-50 border border-sky-200 text-xs text-sky-950 space-y-1.5 leading-relaxed">
+          <p className="font-bold flex items-center gap-1.5 text-sky-900">
+            <Info className="w-4 h-4 text-sky-700 shrink-0" />
+            <span>{isRtl ? 'لماذا يطلب نظام أندرويد أحياناً حذف النسخة القديمة قبل التحديث؟' : 'Why Android sometimes requires uninstalling old version'}</span>
+          </p>
+          <p className="text-[11px] text-sky-900/90">
+            {isRtl
+              ? 'بسبب اختلاف شهادة التوقيع الرقمي بين إصدارات المتاجر أو حزم التطوير (Signature Mismatch). تأكد من مزامنة ملفاتك أولاً مع السحابة، ثم احذف النسخة القديمة لمرة واحدة وثبّت الإصدار الجديد لتستمتع بالتحديثات الفورية التالية بلا مشاكل.'
+              : 'Due to signature certificate differences between build tools. Sync your files first, uninstall the old build once, and install the new release for smooth future updates.'}
+          </p>
+        </div>
+
         {updateAvailable && (
           <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -1111,8 +1124,12 @@ export const MeView: React.FC<MeViewProps> = ({
 
           <div className="p-3.5 rounded-2xl bg-gradient-to-r from-teal-50 to-emerald-50 border border-teal-100 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-mono text-teal-900 bg-white/90 border border-teal-200/70 rounded-lg px-2.5 py-1 truncate max-w-[240px]">
-                {typeof window !== 'undefined' ? window.location.origin : 'iscan app'}
+              <span
+                dir="ltr"
+                className="text-[10px] font-mono text-teal-900 bg-white/90 border border-teal-200/70 rounded-lg px-2.5 py-1 truncate max-w-[240px]"
+                title={fixedDownloadUrls.apkUrl}
+              >
+                {fixedDownloadUrls.apkUrl}
               </span>
               <span className="text-[10px] text-teal-700 font-semibold bg-teal-100 px-2 py-0.5 rounded-full shrink-0">
                 {isRtl ? 'رابط التطبيق' : 'App Link'}
