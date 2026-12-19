@@ -263,6 +263,19 @@ export const FilesView: React.FC<FilesViewProps> = ({
     return list;
   }, [filteredBatches, filteredDocs, sortNewest]);
 
+  const formatCounts = useMemo(() => {
+    let pdf = 0;
+    let docx = 0;
+    let spreadsheet = 0;
+    for (const d of savedDocs) {
+      if (selectedFolderId && d.folderId !== selectedFolderId) continue;
+      if (d.format === 'pdf') pdf += 1;
+      else if (d.format === 'docx') docx += 1;
+      else if (d.format === 'csv' || d.format === 'xlsx') spreadsheet += 1;
+    }
+    return { pdf, docx, spreadsheet };
+  }, [savedDocs, selectedFolderId]);
+
   const filterButtons: { id: FileFilterTab; label: string }[] = [
     { id: 'all', label: isRtl ? 'الكل' : 'All' },
     {
@@ -274,7 +287,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
     { id: 'batches', label: isRtl ? 'مجلدات المسح' : 'Scan Folders' },
     { id: 'pdf', label: 'PDF' },
     { id: 'docx', label: 'Word' },
-    { id: 'csv', label: 'Excel' },
+    { id: 'csv', label: isRtl ? 'جداول' : 'Spreadsheet' },
     { id: 'id-card', label: isRtl ? 'بطاقة هوية' : 'ID Card' },
   ];
 
@@ -378,6 +391,78 @@ export const FilesView: React.FC<FilesViewProps> = ({
           )}
           <span className="text-xs font-semibold text-slate-700 hidden sm:inline">
             {isRtl ? 'المزامنة' : 'Sync'}
+          </span>
+        </button>
+      </div>
+
+      {/* Quick Format Filter Buttons (PDF / Word / Spreadsheet) */}
+      <div className="grid grid-cols-3 gap-2">
+        <button
+          type="button"
+          onClick={() => setFilter((prev) => (prev === 'pdf' ? 'all' : 'pdf'))}
+          aria-pressed={filter === 'pdf'}
+          className={`min-h-[42px] px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+            filter === 'pdf'
+              ? 'bg-rose-600 border-rose-600 text-white shadow-xs'
+              : 'bg-white border-slate-200 hover:border-rose-300 text-slate-800'
+          }`}
+        >
+          <FileText
+            className={`w-4 h-4 shrink-0 ${filter === 'pdf' ? 'text-white' : 'text-rose-600'}`}
+          />
+          <span className="truncate">PDF</span>
+          <span
+            className={`text-[11px] font-mono-num ${
+              filter === 'pdf' ? 'text-rose-100' : 'text-slate-400'
+            }`}
+          >
+            ({formatCounts.pdf})
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFilter((prev) => (prev === 'docx' ? 'all' : 'docx'))}
+          aria-pressed={filter === 'docx'}
+          className={`min-h-[42px] px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+            filter === 'docx'
+              ? 'bg-blue-600 border-blue-600 text-white shadow-xs'
+              : 'bg-white border-slate-200 hover:border-blue-300 text-slate-800'
+          }`}
+        >
+          <FileText
+            className={`w-4 h-4 shrink-0 ${filter === 'docx' ? 'text-white' : 'text-blue-600'}`}
+          />
+          <span className="truncate">Word</span>
+          <span
+            className={`text-[11px] font-mono-num ${
+              filter === 'docx' ? 'text-blue-100' : 'text-slate-400'
+            }`}
+          >
+            ({formatCounts.docx})
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFilter((prev) => (prev === 'csv' ? 'all' : 'csv'))}
+          aria-pressed={filter === 'csv'}
+          className={`min-h-[42px] px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+            filter === 'csv'
+              ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
+              : 'bg-white border-slate-200 hover:border-emerald-300 text-slate-800'
+          }`}
+        >
+          <FileSpreadsheet
+            className={`w-4 h-4 shrink-0 ${filter === 'csv' ? 'text-white' : 'text-emerald-600'}`}
+          />
+          <span className="truncate">{isRtl ? 'جداول' : 'Spreadsheet'}</span>
+          <span
+            className={`text-[11px] font-mono-num ${
+              filter === 'csv' ? 'text-emerald-100' : 'text-slate-400'
+            }`}
+          >
+            ({formatCounts.spreadsheet})
           </span>
         </button>
       </div>

@@ -130,6 +130,9 @@ export function consumeGoogleRedirectResult(): Promise<GoogleRedirectOutcome | n
   if (!redirectResultPromise) {
     redirectResultPromise = (async () => {
       const hadPendingRedirect = consumePendingGoogleRedirectFlag();
+      if (isCapacitorNative() && !hadPendingRedirect) {
+        return null;
+      }
       const result = await getRedirectResult(auth);
       if (!result) {
         if (hadPendingRedirect && !auth.currentUser) {

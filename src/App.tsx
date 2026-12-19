@@ -54,7 +54,6 @@ import {
   exportPagesToPptx,
   generatePdfFromImages,
   PdfGenerationResult,
-  shareBlobOrDownload,
   triggerBlobDownload,
 } from './utils/exportUtils';
 import {
@@ -135,6 +134,7 @@ import { GuideModal } from './components/GuideModal';
 import { LockScreenModal } from './components/LockScreenModal';
 import { PdfToolsModal } from './components/PdfToolsModal';
 import { PrintablePageItem, PrintPreviewModal } from './components/PrintPreviewModal';
+import { ShareSheetModal, ShareSheetPayload } from './components/ShareSheetModal';
 
 const INITIAL_CARD_POS = getPresetPositions('vertical', 85.6, 54.0, 100);
 
@@ -236,6 +236,7 @@ export default function App() {
     onUnlocked: () => void;
   } | null>(null);
   const [pdfToolsModal, setPdfToolsModal] = useState<'merge' | 'extract' | null>(null);
+  const [shareSheetTarget, setShareSheetTarget] = useState<ShareSheetPayload | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const draftHydratedRef = useRef(false);
 
@@ -2144,7 +2145,14 @@ export default function App() {
         const readyDoc = await ensureDocBlobReady(doc);
         if (!readyDoc) return;
         if (action === 'share') {
-          await shareBlobOrDownload(readyDoc.blob, readyDoc.name);
+          setShareSheetTarget({
+            blob: readyDoc.blob,
+            filename: readyDoc.name,
+            title: isRtl ? 'الإدريسي سكان' : 'iSCAN',
+            driveWebLink: readyDoc.driveWebLink,
+            sizeBytes: readyDoc.sizeBytes || readyDoc.blob.size,
+            format: readyDoc.format,
+          });
         } else {
           triggerBlobDownload(readyDoc.blob, readyDoc.name);
         }
@@ -3995,7 +4003,13 @@ export default function App() {
                 targetPages.map((p) => p.processedDataUrl),
                 'medium'
               );
-              await shareBlobOrDownload(pdfRes.blob, `${batchTitle}.pdf`, batchTitle);
+              setShareSheetTarget({
+                blob: pdfRes.blob,
+                filename: `${batchTitle}.pdf`,
+                title: batchTitle,
+                sizeBytes: pdfRes.blob.size,
+                format: 'pdf',
+              });
             }}
             onStartRetakePage={(pageId) => handleStartRetakePage(pageId)}
             onReplacePageFromFile={handleReplacePageFromFile}
@@ -4098,6 +4112,7 @@ export default function App() {
             onSaveExportedPdf={handleSaveExportedPdf}
             onRecompressDoc={handleRecompressDoc}
             onOpenSyncView={() => openWorkspace('sync-settings')}
+            onOpenShareSheet={(payload) => setShareSheetTarget(payload)}
           />
         )}
 
@@ -4311,6 +4326,14 @@ export default function App() {
           }}
         />
       )}
+
+      {/* One-Tap WhatsApp & Social Quick Share Sheet */}
+      <ShareSheetModal
+        lang={lang}
+        payload={shareSheetTarget}
+        onClose={() => setShareSheetTarget(null)}
+        onFeedback={(msg) => showNotice(msg)}
+      />
 
       {/* Dedicated Hidden Print Layout (100% A4 Exact Millimeters) */}
       <div className="hidden print-only">

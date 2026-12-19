@@ -7,6 +7,7 @@ import {
   FileDown,
   FileText,
   Loader2,
+  MessageCircle,
   Minimize2,
   Presentation,
   Printer,
@@ -26,8 +27,10 @@ import {
   generatePdfBlob,
   PdfGenerationResult,
   shareBlobOrDownload,
+  shareBlobToTarget,
   triggerBlobDownload,
 } from '../utils/exportUtils';
+import { ShareSheetPayload } from './ShareSheetModal';
 
 interface ExportViewProps {
   lang: Language;
@@ -45,6 +48,7 @@ interface ExportViewProps {
   ) => Promise<SavedDocumentRecord>;
   onRecompressDoc: (docId: string, level: CompressionLevel) => Promise<SavedDocumentRecord | null>;
   onOpenSyncView: () => void;
+  onOpenShareSheet?: (payload: ShareSheetPayload) => void;
 }
 
 export const ExportView: React.FC<ExportViewProps> = ({
@@ -59,6 +63,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
   onSaveExportedPdf,
   onRecompressDoc,
   onOpenSyncView,
+  onOpenShareSheet,
 }) => {
   const [compression, setCompression] = useState<CompressionLevel>('medium');
   const [customFilename, setCustomFilename] = useState<string>('');
@@ -139,14 +144,45 @@ export const ExportView: React.FC<ExportViewProps> = ({
     const res =
       previewResult ?? (await generatePdfBlob(pages, cardConfig, source, compression));
     const filename = resolveFilename();
-    await onSaveExportedPdf(filename, res, compression);
+    const saved = await onSaveExportedPdf(filename, res, compression);
+    if (onOpenShareSheet) {
+      onOpenShareSheet({
+        blob: res.blob,
+        filename,
+        title: lang === 'ar' ? 'الإدريسي سكان' : 'iSCAN',
+        driveWebLink: saved.driveWebLink,
+        sizeBytes: res.blob.size,
+        format: 'pdf',
+      });
+      return;
+    }
     const outcome = await shareBlobOrDownload(
       res.blob,
       filename,
-      lang === 'ar' ? 'الإدريسي سكان' : 'Al-Idrisi Scan'
+      lang === 'ar' ? 'الإدريسي سكان' : 'iSCAN'
     );
     if (outcome === 'downloaded') {
       showTempStatus(t.shareUnsupported);
+    }
+  };
+
+  const handleQuickWhatsApp = async () => {
+    if (!canExport) return;
+    const res =
+      previewResult ?? (await generatePdfBlob(pages, cardConfig, source, compression));
+    const filename = resolveFilename();
+    const saved = await onSaveExportedPdf(filename, res, compression);
+    const outcome = await shareBlobToTarget(res.blob, filename, 'whatsapp', {
+      title: lang === 'ar' ? 'الإدريسي سكان' : 'iSCAN',
+      caption: filename.replace(/\.pdf$/i, ''),
+      driveWebLink: saved.driveWebLink,
+    });
+    if (outcome.status === 'downloaded') {
+      showTempStatus(
+        lang === 'ar'
+          ? 'تم تنزيل الملف وفتح واتساب — أرفقه من التحميلات'
+          : 'PDF saved & WhatsApp opened — attach it from Downloads'
+      );
     }
   };
 
@@ -382,6 +418,20 @@ export const ExportView: React.FC<ExportViewProps> = ({
             <span className="truncate">{t.printNow}</span>
           </button>
         </div>
+
+        <button
+          type="button"
+          disabled={!canExport || calculating}
+          onClick={() => void handleQuickWhatsApp()}
+          className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors shadow-sm cursor-pointer"
+        >
+          <MessageCircle className="w-4 h-4 shrink-0" />
+          <span>
+            {lang === 'ar'
+              ? 'إرسال مباشر عبر واتساب بضغطة واحدة'
+              : 'Send via WhatsApp in One Tap'}
+          </span>
+        </button>
 
         {pages.length > 0 && (
           <button

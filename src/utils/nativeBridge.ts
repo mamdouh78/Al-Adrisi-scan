@@ -6,6 +6,14 @@ export interface AlIdrisiAndroidBridge {
     mimeType: string,
     title: string
   ) => boolean;
+  shareBase64FileToApp?: (
+    base64Data: string,
+    filename: string,
+    mimeType: string,
+    title: string,
+    targetApp: string,
+    extraText: string
+  ) => boolean;
   saveBase64File?: (
     base64Data: string,
     filename: string,
@@ -116,6 +124,34 @@ export async function nativeShareBlob(
   } catch {
     return false;
   }
+}
+
+export async function nativeShareBlobToApp(
+  blob: Blob,
+  filename: string,
+  title = 'الإدريسي سكان',
+  targetApp: 'whatsapp' | 'telegram' | 'messenger' | 'email' | 'system' = 'system',
+  extraText = ''
+): Promise<boolean> {
+  const bridge = getAndroidBridge();
+  if (!bridge) {
+    return false;
+  }
+  try {
+    const base64 = await blobToBase64(blob);
+    const mimeType = blob.type || 'application/octet-stream';
+    if (typeof bridge.shareBase64FileToApp === 'function') {
+      return Boolean(
+        bridge.shareBase64FileToApp(base64, filename, mimeType, title, targetApp, extraText)
+      );
+    }
+    if (typeof bridge.shareBase64File === 'function') {
+      return Boolean(bridge.shareBase64File(base64, filename, mimeType, title));
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 export async function nativeSaveBlob(

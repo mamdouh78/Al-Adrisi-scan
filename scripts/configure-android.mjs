@@ -205,10 +205,12 @@ const mainActivityPath = path.join(mainActivityDir, 'MainActivity.java');
 const mainActivityJava = `package com.elidrise.iscan;
 
 import android.app.Dialog;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -489,8 +491,32 @@ public class MainActivity extends BridgeActivity {
             return true;
         }
 
+        private boolean isPackageInstalled(String packageName) {
+            if (packageName == null || packageName.isEmpty()) return false;
+            try {
+                getPackageManager().getPackageInfo(packageName, 0);
+                return true;
+            } catch (PackageManager.NameNotFoundException e) {
+                return false;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
         @JavascriptInterface
         public boolean shareBase64File(final String base64Data, final String filename, final String mimeType, final String title) {
+            return shareBase64FileToApp(base64Data, filename, mimeType, title, "system", "");
+        }
+
+        @JavascriptInterface
+        public boolean shareBase64FileToApp(
+            final String base64Data,
+            final String filename,
+            final String mimeType,
+            final String title,
+            final String targetApp,
+            final String extraText
+        ) {
             try {
                 final byte[] bytes = decodeBase64Payload(base64Data);
                 if (bytes.length == 0) {
@@ -499,6 +525,8 @@ public class MainActivity extends BridgeActivity {
                 final String safeName = sanitizeFilename(filename);
                 final String safeMime = resolveMimeType(safeName, mimeType);
                 final String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : safeName;
+                final String safeTarget = targetApp != null ? targetApp.trim().toLowerCase(Locale.US) : "system";
+                final String safeText = extraText != null ? extraText.trim() : "";
 
                 File sharedDir = new File(getCacheDir(), "shared");
                 if (!sharedDir.exists()) {
@@ -533,10 +561,41 @@ public class MainActivity extends BridgeActivity {
                         shareIntent.setType(safeMime);
                         shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
                         shareIntent.putExtra(Intent.EXTRA_SUBJECT, safeTitle);
-                        shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        if (!safeText.isEmpty()) {
+                            shareIntent.putExtra(Intent.EXTRA_TEXT, safeText);
+                        }
+                        shareIntent.setClipData(ClipData.newRawUri(safeTitle, contentUri));
+                        shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+
+                        String[] candidatePackages = null;
+                        if ("whatsapp".equals(safeTarget)) {
+                            candidatePackages = new String[] { "com.whatsapp", "com.whatsapp.w4b" };
+                        } else if ("telegram".equals(safeTarget)) {
+                            candidatePackages = new String[] { "org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram" };
+                        } else if ("messenger".equals(safeTarget)) {
+                            candidatePackages = new String[] { "com.facebook.orca" };
+                        } else if ("email".equals(safeTarget)) {
+                            candidatePackages = new String[] { "com.google.android.gm" };
+                        }
+
+                        if (candidatePackages != null) {
+                            for (String pkg : candidatePackages) {
+                                if (isPackageInstalled(pkg)) {
+                                    Intent directIntent = new Intent(shareIntent);
+                                    directIntent.setPackage(pkg);
+                                    try {
+                                        grantUriPermission(pkg, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                        startActivity(directIntent);
+                                        return;
+                                    } catch (Exception ignored) {
+                                        // Fallback to next candidate or system chooser
+                                    }
+                                }
+                            }
+                        }
 
                         Intent chooser = Intent.createChooser(shareIntent, safeTitle);
-                        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
                         startActivity(chooser);
                     } catch (Exception ignored) {
                     }

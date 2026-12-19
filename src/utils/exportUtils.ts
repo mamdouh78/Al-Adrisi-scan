@@ -21,6 +21,8 @@ import {
   hasAndroidNativeBridge,
   nativeSaveBlob,
   nativeShareBlob,
+  nativeShareBlobToApp,
+  openExternalUrl,
 } from './nativeBridge';
 
 export const A4_WIDTH_MM = 210;
@@ -685,5 +687,144 @@ export async function shareBlobOrDownload(
   }
   triggerBlobDownload(blob, filename);
   return 'downloaded';
+}
+
+export type ShareTargetApp =
+  | 'whatsapp'
+  | 'telegram'
+  | 'messenger'
+  | 'email'
+  | 'system'
+  | 'copy_link'
+  | 'download';
+
+export interface ShareTargetResult {
+  status: 'shared' | 'downloaded' | 'copied' | 'opened_app';
+}
+
+export async function shareBlobToTarget(
+  blob: Blob,
+  filename: string,
+  target: ShareTargetApp,
+  options?: {
+    title?: string;
+    caption?: string;
+    driveWebLink?: string;
+  }
+): Promise<ShareTargetResult> {
+  const title = options?.title || 'الإدريسي سكان';
+  const caption = (options?.caption || filename).trim();
+  const driveWebLink = options?.driveWebLink?.trim() || '';
+  const combinedText = driveWebLink ? `${caption}\n${driveWebLink}` : caption;
+
+  if (target === 'download') {
+    if (hasAndroidNativeBridge()) {
+      const saved = await nativeSaveBlob(blob, filename);
+      if (saved) {
+        return { status: saved === 'saved' ? 'downloaded' : 'shared' };
+      }
+    }
+    triggerBlobDownload(blob, filename);
+    return { status: 'downloaded' };
+  }
+
+  if (target === 'copy_link') {
+    const textToCopy = driveWebLink || `${caption} (iSCAN)`;
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      return { status: 'copied' };
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = textToCopy;
+      ta.setAttribute('readonly', '');
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      return { status: 'copied' };
+    }
+  }
+
+  // Android Native: attach the actual file directly inside the chosen app
+  if (hasAndroidNativeBridge()) {
+    const nativeTarget =
+      target === 'whatsapp' ||
+      target === 'telegram' ||
+      target === 'messenger' ||
+      target === 'email'
+        ? target
+        : 'system';
+    const ok = await nativeShareBlobToApp(blob, filename, title, nativeTarget, combinedText);
+    if (ok) {
+      return { status: 'shared' };
+    }
+  }
+
+  // Mobile/Desktop Web Share API (attaches the real file directly when supported)
+  const canWebShareFile = (() => {
+    try {
+      const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+      return (
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share === 'function' &&
+        typeof navigator.canShare === 'function' &&
+        navigator.canShare({ files: [file] })
+      );
+    } catch {
+      return false;
+    }
+  })();
+
+  if (target === 'system' || (canWebShareFile && !driveWebLink)) {
+    if (canWebShareFile) {
+      try {
+        const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+        await navigator.share({ files: [file], title, text: combinedText });
+        return { status: 'shared' };
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return { status: 'shared' };
+        }
+      }
+    }
+    triggerBlobDownload(blob, filename);
+    return { status: 'downloaded' };
+  }
+
+  // Web/Desktop direct social app targets:
+  // If no Drive link exists, save the file locally first so the user can drop it immediately.
+  if (!driveWebLink) {
+    triggerBlobDownload(blob, filename);
+  }
+
+  if (target === 'whatsapp') {
+    const waUrl = `https://wa.me/?text=${encodeURIComponent(combinedText)}`;
+    openExternalUrl(waUrl);
+    return { status: driveWebLink ? 'opened_app' : 'downloaded' };
+  }
+  if (target === 'telegram') {
+    const tgUrl = driveWebLink
+      ? `https://t.me/share/url?url=${encodeURIComponent(driveWebLink)}&text=${encodeURIComponent(caption)}`
+      : `https://t.me/share/url?url=${encodeURIComponent(' ')}&text=${encodeURIComponent(caption)}`;
+    openExternalUrl(tgUrl);
+    return { status: driveWebLink ? 'opened_app' : 'downloaded' };
+  }
+  if (target === 'messenger') {
+    const msgUrl = driveWebLink
+      ? `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(driveWebLink)}`
+      : 'https://www.messenger.com/';
+    openExternalUrl(msgUrl);
+    return { status: driveWebLink ? 'opened_app' : 'downloaded' };
+  }
+  if (target === 'email') {
+    const mailUrl = `mailto:?subject=${encodeURIComponent(title)}&body=${encodeURIComponent(combinedText)}`;
+    const link = document.createElement('a');
+    link.href = mailUrl;
+    link.click();
+    return { status: driveWebLink ? 'opened_app' : 'downloaded' };
+  }
+
+  triggerBlobDownload(blob, filename);
+  return { status: 'downloaded' };
 }
 
