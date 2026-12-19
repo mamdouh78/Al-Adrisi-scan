@@ -191,6 +191,15 @@ jobs:
             exit 1
           fi
 
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not configured. Using cached debug keystore — cache eviction can rotate the signature and break in-app APK upgrades."
+          fi
+
+          APKSIGNER=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "dist-apk/iscan-latest.apk" || true
+          fi
+
           ls -lh dist-apk/
 
       - name: Upload APK Artifact

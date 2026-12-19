@@ -1,5 +1,13 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, User } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  indexedDBLocalPersistence,
+  initializeAuth,
+  setPersistence,
+  User,
+} from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -37,7 +45,20 @@ const app = initializeApp({
   ...firebaseConfig,
   authDomain: resolvedAuthDomain,
 });
-export const auth = getAuth(app);
+
+function createPersistentAuth() {
+  try {
+    return initializeAuth(app, {
+      persistence: [indexedDBLocalPersistence, browserLocalPersistence],
+    });
+  } catch {
+    const existing = getAuth(app);
+    void setPersistence(existing, browserLocalPersistence).catch(() => {});
+    return existing;
+  }
+}
+
+export const auth = createPersistentAuth();
 
 function createFirestoreInstance() {
   try {
@@ -65,7 +86,7 @@ basicGoogleProvider.setCustomParameters({
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope('https://www.googleapis.com/auth/drive.file');
 googleProvider.setCustomParameters({
-  prompt: 'consent select_account',
+  prompt: 'select_account',
 });
 
 export enum OperationType {

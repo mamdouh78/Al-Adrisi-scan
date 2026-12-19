@@ -9,6 +9,21 @@ const dotenv = require('dotenv');
 let mainWindow = null;
 let localServer = null;
 let desktopUpdateStatus = { state: 'idle', progress: 0, error: '' };
+let desktopUpdateStartedAt = 0;
+
+function isValidWindowsPeFile(filePath) {
+  try {
+    const stat = fs.statSync(filePath);
+    if (stat.size < 1024 * 1024) return false;
+    const fd = fs.openSync(filePath, 'r');
+    const header = Buffer.alloc(2);
+    const bytesRead = fs.readSync(fd, header, 0, 2, 0);
+    fs.closeSync(fd);
+    return bytesRead === 2 && header[0] === 0x4d && header[1] === 0x5a; // 'MZ'
+  } catch {
+    return false;
+  }
+}
 
 function isAllowedUpdateDownloadUrl(rawUrl) {
   try {
@@ -63,7 +78,17 @@ function downloadFileWithRedirects(targetUrl, destPath, onProgress, redirectsLef
 
         const totalBytes = Number(response.headers['content-length'] || 0);
         let receivedBytes = 0;
+        let settled = false;
         const out = fs.createWriteStream(destPath);
+
+        const fail = (err) => {
+          if (settled) return;
+          settled = true;
+          response.destroy();
+          out.destroy();
+          fs.unlink(destPath, () => {});
+          reject(err);
+        };
 
         response.on('data', (chunk) => {
           receivedBytes += chunk.length;
@@ -73,21 +98,25 @@ function downloadFileWithRedirects(targetUrl, destPath, onProgress, redirectsLef
           }
         });
 
+        response.on('error', fail);
         response.pipe(out);
 
         out.on('finish', () => {
           out.close(() => {
+            if (settled) return;
+            settled = true;
             onProgress(100);
             resolve(destPath);
           });
         });
 
-        out.on('error', (err) => {
-          fs.unlink(destPath, () => {});
-          reject(err);
-        });
+        out.on('error', fail);
       }
     );
+
+    req.setTimeout(30000, () => {
+      req.destroy(new Error('DOWNLOAD_TIMEOUT'));
+    });
 
     req.on('error', (err) => {
       fs.unlink(destPath, () => {});
@@ -124,7 +153,7 @@ async function startEmbeddedServer() {
     res.setHeader('Pragma', 'no-cache');
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
-      const rawVersion = String(pkg.version || '1.7.15').replace(/^v/, '');
+      const rawVersion = String(pkg.version || '1.7.16').replace(/^v/, '');
       res.json({
         version: `v${rawVersion}`,
         rawVersion,
@@ -134,8 +163,8 @@ async function startEmbeddedServer() {
       });
     } catch {
       res.json({
-        version: 'v1.7.15',
-        rawVersion: '1.7.15',
+        version: 'v1.7.16',
+        rawVersion: '1.7.16',
         appName: 'الإدريسي سكان',
         desktop: true,
         serverTime: new Date().toISOString(),
@@ -154,12 +183,16 @@ async function startEmbeddedServer() {
       res.status(400).json({ ok: false, error: 'INVALID_UPDATE_URL' });
       return;
     }
-    if (desktopUpdateStatus.state === 'downloading' || desktopUpdateStatus.state === 'installing') {
+    const isActive =
+      (desktopUpdateStatus.state === 'downloading' || desktopUpdateStatus.state === 'installing') &&
+      Date.now() - desktopUpdateStartedAt < 5 * 60 * 1000;
+    if (isActive) {
       res.json({ ok: true, status: desktopUpdateStatus });
       return;
     }
 
     const installerPath = path.join(app.getPath('temp'), `iSCAN-Setup-Update-${Date.now()}.exe`);
+    desktopUpdateStartedAt = Date.now();
     desktopUpdateStatus = { state: 'downloading', progress: 0, error: '' };
     res.json({ ok: true, status: desktopUpdateStatus });
 
@@ -167,24 +200,34 @@ async function startEmbeddedServer() {
       desktopUpdateStatus = { state: 'downloading', progress: pct, error: '' };
     })
       .then(() => {
+        if (!isValidWindowsPeFile(installerPath)) {
+          fs.unlink(installerPath, () => {});
+          throw new Error('INVALID_INSTALLER_FILE');
+        }
         desktopUpdateStatus = { state: 'installing', progress: 100, error: '' };
         if (process.platform === 'win32') {
+          const safePath = installerPath.replace(/"/g, '');
+          // Use ping loopback delay instead of `timeout /t`, which fails immediately when stdin is redirected
           const child = spawn(
             'cmd.exe',
-            ['/c', `timeout /t 2 /nobreak >nul && start "" "${installerPath}"`],
+            ['/d', '/s', '/c', `ping -n 4 127.0.0.1 >nul & start "" "${safePath}"`],
             {
               detached: true,
               stdio: 'ignore',
               windowsHide: true,
+              windowsVerbatimArguments: false,
             }
           );
+          child.on('error', () => {
+            void shell.openPath(installerPath);
+          });
           child.unref();
         } else {
-          shell.openPath(installerPath);
+          void shell.openPath(installerPath);
         }
         setTimeout(() => {
           app.quit();
-        }, 500);
+        }, 800);
       })
       .catch((err) => {
         desktopUpdateStatus = {
@@ -628,7 +671,7 @@ function createMainWindow(startUrl) {
     height: 820,
     minWidth: 380,
     minHeight: 620,
-    title: 'الإدريسي سكان | Al-Idrisi Scan',
+    title: 'iSCAN | الإدريسي سكان',
     icon: iconPath,
     autoHideMenuBar: true,
     backgroundColor: '#f8fafc',

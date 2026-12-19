@@ -265,6 +265,7 @@ public class MainActivity extends BridgeActivity {
     private volatile String apkUpdateState = "idle";
     private volatile int apkUpdateProgress = 0;
     private volatile String apkUpdateError = "";
+    private volatile long apkUpdateStartedAt = 0L;
     private volatile File pendingInstallApkFile = null;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -648,9 +649,11 @@ public class MainActivity extends BridgeActivity {
             if (!isAllowedUpdateHost(cleanUrl)) {
                 return false;
             }
-            if ("downloading".equals(apkUpdateState)) {
+            if ("downloading".equals(apkUpdateState)
+                && (System.currentTimeMillis() - apkUpdateStartedAt) < 180000L) {
                 return true;
             }
+            apkUpdateStartedAt = System.currentTimeMillis();
             apkUpdateState = "downloading";
             apkUpdateProgress = 0;
             apkUpdateError = "";
@@ -724,8 +727,8 @@ public class MainActivity extends BridgeActivity {
                         fos.flush();
                     }
 
-                    if (outFile.length() < 102400L) {
-                        throw new RuntimeException("Invalid APK file downloaded");
+                    if (outFile.length() < 512000L || !isValidApkZipHeader(outFile)) {
+                        throw new RuntimeException("INVALID_APK_DOWNLOAD");
                     }
 
                     apkUpdateProgress = 100;
@@ -764,6 +767,33 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private static boolean isValidApkZipHeader(File file) {
+        try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
+            byte[] header = new byte[4];
+            if (fis.read(header) != 4) return false;
+            return header[0] == 0x50 && header[1] == 0x4B && header[2] == 0x03 && header[3] == 0x04;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void grantUriPermissionToResolvers(Intent intent, Uri uri) {
+        try {
+            java.util.List<android.content.pm.ResolveInfo> resolvers =
+                getPackageManager().queryIntentActivities(intent, 0);
+            for (android.content.pm.ResolveInfo info : resolvers) {
+                if (info != null && info.activityInfo != null && info.activityInfo.packageName != null) {
+                    grantUriPermission(
+                        info.activityInfo.packageName,
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    );
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private void launchApkInstaller(File apkFile) {
         if (apkFile == null || !apkFile.exists()) {
             apkUpdateState = "error";
@@ -799,6 +829,7 @@ public class MainActivity extends BridgeActivity {
                         | Intent.FLAG_ACTIVITY_CLEAR_TOP
                 );
                 installIntent.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true);
+                grantUriPermissionToResolvers(installIntent, apkUri);
                 startActivity(installIntent);
             } catch (Exception primaryEx) {
                 Intent fallbackIntent = new Intent(Intent.ACTION_INSTALL_PACKAGE);
@@ -808,6 +839,7 @@ public class MainActivity extends BridgeActivity {
                         | Intent.FLAG_ACTIVITY_NEW_TASK
                 );
                 fallbackIntent.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true);
+                grantUriPermissionToResolvers(fallbackIntent, apkUri);
                 startActivity(fallbackIntent);
             }
         } catch (Exception ex) {

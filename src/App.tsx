@@ -95,6 +95,7 @@ import {
   downloadDriveFileBlob,
   downloadDriveJson,
   DRIVE_FOLDER_NAME,
+  ensureDriveAccessToken,
   ensureDriveAppFolder,
   extractTokensFromAuthCallbackUrl,
   FIREBASE_AUTHORIZED_DOMAINS_URL,
@@ -460,7 +461,7 @@ export default function App() {
     };
   }, []);
 
-  // Subscribe to Google Auth state
+  // Subscribe to Google Auth state & silently refresh Drive token on Web/Desktop
   useEffect(() => {
     const unsubscribe = subscribeGoogleAuthState(
       (profile) => {
@@ -470,6 +471,13 @@ export default function App() {
         });
         if (auth.currentUser && effectiveOnlineRef.current) {
           void upsertUserProfile(auth.currentUser).catch(() => {});
+          if (!profile.driveAuthorized && !isCapacitorNative()) {
+            void ensureDriveAccessToken(syncSettingsRef.current.googleClientId).then((token) => {
+              if (token) {
+                setGoogleUser((prev) => (prev && !prev.isDemo ? { ...prev, driveAuthorized: true } : prev));
+              }
+            });
+          }
         }
       },
       () => {
@@ -645,6 +653,12 @@ export default function App() {
           return;
         }
 
+        if (!user.isDemo && !getInMemoryToken() && !isCapacitorNative()) {
+          const refreshed = await ensureDriveAccessToken(settings.googleClientId);
+          if (refreshed) {
+            setGoogleUser((prev) => (prev && !prev.isDemo ? { ...prev, driveAuthorized: true } : prev));
+          }
+        }
         const folderId = await resolveDriveTargetFolderId(user, settings);
         const result = await uploadDocumentToDrive(markSyncing, folderId, user.isDemo);
         const keepLocal = settings.keepLocalAfterSync !== false || user.isDemo;
@@ -710,6 +724,12 @@ export default function App() {
       await putScanBatch(marking);
 
       try {
+        if (!user.isDemo && !getInMemoryToken() && !isCapacitorNative()) {
+          const refreshed = await ensureDriveAccessToken(settings.googleClientId);
+          if (refreshed) {
+            setGoogleUser((prev) => (prev && !prev.isDemo ? { ...prev, driveAuthorized: true } : prev));
+          }
+        }
         const folderId = await resolveDriveTargetFolderId(user, settings);
         const packageFilename = `${syncedBatchName}.iscan.json`;
         const payload: ScanBatchFolder = {
@@ -1002,6 +1022,13 @@ export default function App() {
           createdTimeMs: number;
         }> = [];
 
+        if (!getInMemoryToken() && !isCapacitorNative()) {
+          const refreshed = await ensureDriveAccessToken(settings.googleClientId);
+          if (refreshed) {
+            setGoogleUser((prev) => (prev && !prev.isDemo ? { ...prev, driveAuthorized: true } : prev));
+          }
+        }
+
         if (getInMemoryToken()) {
           try {
             const folderId = await resolveDriveTargetFolderId(user, settings);
@@ -1275,7 +1302,7 @@ export default function App() {
         }
       }, 2000);
 
-      const { idToken, accessToken, error } = extractTokensFromAuthCallbackUrl(rawUrl);
+      const { idToken, accessToken, expiresInSec, error } = extractTokensFromAuthCallbackUrl(rawUrl);
       if (error) {
         const msg = formatGoogleAuthError(error, lang);
         setAuthError(msg);
@@ -1290,7 +1317,7 @@ export default function App() {
       setAuthError(null);
       setIsSigningInGoogle(true);
       try {
-        const profile = await signInWithGoogleCredentialTokens(idToken, accessToken);
+        const profile = await signInWithGoogleCredentialTokens(idToken, accessToken, expiresInSec);
         let folderId: string | undefined;
         if (getInMemoryToken()) {
           folderId = await ensureDriveAppFolder(DRIVE_FOLDER_NAME, false).catch(() => undefined);

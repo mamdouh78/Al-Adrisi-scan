@@ -980,6 +980,9 @@ export const MeView: React.FC<MeViewProps> = ({
                     ? 'تعذر تثبيت التحديث تلقائياً. إذا رفض الأندرويد التثبيت فوق النسخة السابقة، فسببه اختلاف مفتاح التوقيع عن إصدار قديم: قم بمزامنة ملفاتك أولاً ثم احذف النسخة القديمة وثبّت النسخة الجديدة مرة واحدة فقط.'
                     : 'Automatic install failed. If Android rejects installing over an older build due to a signing-key change, sync your files, uninstall the old build once, and install the new APK.'}
                 </p>
+                <p className="text-[10px] text-red-800/80 font-mono bg-red-50 border border-red-200 rounded-lg px-2 py-1 break-all" dir="ltr">
+                  {updateError}
+                </p>
                 <a
                   href={
                     hasAndroidNativeBridge() ? fixedDownloadUrls.apkUrl : fixedDownloadUrls.exeUrl

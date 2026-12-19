@@ -29,10 +29,69 @@ const DRIVE_SCOPE =
   'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email';
 const SETTINGS_KEY = 'al_idrisi_sync_settings_v1';
 const PENDING_REDIRECT_KEY = 'idrisi_pending_google_redirect_v1';
+const DRIVE_TOKEN_STORAGE_KEY = 'al_idrisi_drive_token_v1';
+const TOKEN_EXPIRY_SAFETY_MS = 60 * 1000;
+const DEFAULT_TOKEN_TTL_SEC = 3500;
 
-// In-memory OAuth access token (never persisted in localStorage or sessionStorage)
 let memoryAccessToken: string | null = null;
+let memoryAccessTokenExpiresAt = 0;
+let silentRefreshPromise: Promise<string | null> | null = null;
 let gsiLoadPromise: Promise<void> | null = null;
+
+function setDriveAccessToken(token: string | null, expiresInSec?: number | null): void {
+  const clean = token?.trim() || null;
+  if (!clean) {
+    memoryAccessToken = null;
+    memoryAccessTokenExpiresAt = 0;
+    try {
+      localStorage.removeItem(DRIVE_TOKEN_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    return;
+  }
+  const ttlSec =
+    typeof expiresInSec === 'number' && Number.isFinite(expiresInSec) && expiresInSec > 120
+      ? Math.min(expiresInSec, 86400)
+      : DEFAULT_TOKEN_TTL_SEC;
+  const expiresAt = Date.now() + ttlSec * 1000;
+  memoryAccessToken = clean;
+  memoryAccessTokenExpiresAt = expiresAt;
+  try {
+    localStorage.setItem(
+      DRIVE_TOKEN_STORAGE_KEY,
+      JSON.stringify({ token: clean, expiresAt })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function hydrateValidDriveToken(): string | null {
+  if (memoryAccessToken) {
+    if (memoryAccessTokenExpiresAt === 0 || memoryAccessTokenExpiresAt - Date.now() > TOKEN_EXPIRY_SAFETY_MS) {
+      return memoryAccessToken;
+    }
+    setDriveAccessToken(null);
+    return null;
+  }
+  try {
+    const raw = localStorage.getItem(DRIVE_TOKEN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { token?: unknown; expiresAt?: unknown };
+    const token = typeof parsed.token === 'string' ? parsed.token.trim() : '';
+    const expiresAt = typeof parsed.expiresAt === 'number' ? parsed.expiresAt : 0;
+    if (token && expiresAt - Date.now() > TOKEN_EXPIRY_SAFETY_MS) {
+      memoryAccessToken = token;
+      memoryAccessTokenExpiresAt = expiresAt;
+      return token;
+    }
+    localStorage.removeItem(DRIVE_TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
 
 export interface GoogleRedirectOutcome {
   profile: GoogleUserProfile;
@@ -64,7 +123,7 @@ function consumePendingGoogleRedirectFlag(): boolean {
 
 /**
  * Resolves the pending Firebase signInWithRedirect outcome once on page load,
- * extracting the Google OAuth accessToken into memory for Google Drive uploads.
+ * extracting the Google OAuth accessToken for Google Drive uploads.
  */
 export function consumeGoogleRedirectResult(): Promise<GoogleRedirectOutcome | null> {
   if (typeof window === 'undefined') return Promise.resolve(null);
@@ -82,7 +141,7 @@ export function consumeGoogleRedirectResult(): Promise<GoogleRedirectOutcome | n
       const accessToken = credential?.accessToken ?? null;
       const idToken = credential?.idToken ?? null;
       if (accessToken) {
-        memoryAccessToken = accessToken;
+        setDriveAccessToken(accessToken);
       }
       void upsertUserProfile(result.user).catch(() => {});
       return {
@@ -97,6 +156,7 @@ export function consumeGoogleRedirectResult(): Promise<GoogleRedirectOutcome | n
 
 interface GoogleTokenResponse {
   access_token?: string;
+  expires_in?: number | string;
   error?: string;
   error_description?: string;
 }
@@ -216,18 +276,19 @@ export function saveSyncSettings(settings: SyncSettings): void {
 }
 
 export function getInMemoryToken(): string | null {
-  return memoryAccessToken;
+  return hydrateValidDriveToken();
 }
 
 export function clearGoogleSession(): void {
-  if (memoryAccessToken && window.google?.accounts?.oauth2?.revoke) {
+  const existing = hydrateValidDriveToken();
+  if (existing && window.google?.accounts?.oauth2?.revoke) {
     try {
-      window.google.accounts.oauth2.revoke(memoryAccessToken);
+      window.google.accounts.oauth2.revoke(existing);
     } catch {
       // ignore
     }
   }
-  memoryAccessToken = null;
+  setDriveAccessToken(null);
 }
 
 export async function signOutGoogleSession(): Promise<void> {
@@ -246,7 +307,7 @@ function mapFirebaseUserToProfile(user: User): GoogleUserProfile {
     email: user.email || '',
     picture: user.photoURL || undefined,
     isDemo: false,
-    driveAuthorized: Boolean(memoryAccessToken),
+    driveAuthorized: Boolean(hydrateValidDriveToken()),
   };
 }
 
@@ -258,7 +319,7 @@ export function subscribeGoogleAuthState(
     if (firebaseUser) {
       onSignedIn(mapFirebaseUserToProfile(firebaseUser));
     } else {
-      memoryAccessToken = null;
+      setDriveAccessToken(null);
       onSignedOut();
     }
   });
@@ -469,7 +530,8 @@ export async function resolveReachableHostedAuthOrigin(): Promise<string | null>
 
 export async function signInWithGoogleCredentialTokens(
   idToken?: string | null,
-  accessToken?: string | null
+  accessToken?: string | null,
+  expiresInSec?: number | null
 ): Promise<GoogleUserProfile> {
   const cleanId = idToken?.trim() || null;
   const cleanAccess = accessToken?.trim() || null;
@@ -478,7 +540,9 @@ export async function signInWithGoogleCredentialTokens(
   }
   const cred = GoogleAuthProvider.credential(cleanId, cleanAccess);
   const result = await signInWithCredential(auth, cred);
-  memoryAccessToken = cleanAccess;
+  if (cleanAccess) {
+    setDriveAccessToken(cleanAccess, expiresInSec);
+  }
   void upsertUserProfile(result.user).catch(() => {});
   return mapFirebaseUserToProfile(result.user);
 }
@@ -486,6 +550,7 @@ export async function signInWithGoogleCredentialTokens(
 export function extractTokensFromAuthCallbackUrl(rawUrl: string): {
   idToken: string | null;
   accessToken: string | null;
+  expiresInSec: number | null;
   error: string | null;
 } {
   try {
@@ -497,13 +562,16 @@ export function extractTokensFromAuthCallbackUrl(rawUrl: string): {
         ? rawUrl.slice(queryIdx + 1, hashIdx >= 0 && hashIdx > queryIdx ? hashIdx : undefined)
         : '';
     const params = new URLSearchParams(fragment || search);
+    const rawExpires = params.get('expires_in');
+    const parsedExpires = rawExpires ? Number.parseInt(rawExpires, 10) : NaN;
     return {
       idToken: params.get('id_token'),
       accessToken: params.get('access_token'),
+      expiresInSec: Number.isFinite(parsedExpires) && parsedExpires > 0 ? parsedExpires : null,
       error: params.get('error'),
     };
   } catch {
-    return { idToken: null, accessToken: null, error: null };
+    return { idToken: null, accessToken: null, expiresInSec: null, error: null };
   }
 }
 
@@ -557,7 +625,7 @@ export function buildNativeGoogleOAuthUrl(includeDriveScope = true): string {
     response_type: 'token id_token',
     scope: includeDriveScope ? DRIVE_SCOPE : 'openid email profile',
     nonce,
-    prompt: 'consent select_account',
+    prompt: 'select_account',
     include_granted_scopes: 'true',
   });
   return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
@@ -608,7 +676,7 @@ export async function signInWithGoogleOAuth(clientId: string): Promise<GoogleUse
     throw new Error('GSI_UNAVAILABLE');
   }
 
-  const token = await new Promise<string>((resolve, reject) => {
+  const tokenResult = await new Promise<{ token: string; expiresInSec: number | null }>((resolve, reject) => {
     let settled = false;
     const timeoutId = window.setTimeout(() => {
       if (settled) return;
@@ -634,16 +702,24 @@ export async function signInWithGoogleOAuth(clientId: string): Promise<GoogleUse
         }
         settled = true;
         window.clearTimeout(timeoutId);
-        resolve(resp.access_token);
+        const parsedExp =
+          typeof resp.expires_in === 'number'
+            ? resp.expires_in
+            : Number.parseInt(String(resp.expires_in ?? ''), 10);
+        resolve({
+          token: resp.access_token,
+          expiresInSec: Number.isFinite(parsedExp) && parsedExp > 0 ? parsedExp : null,
+        });
       },
       error_callback: (err) => {
         finishErr(err.type || err.message || 'OAUTH_POPUP_ERROR');
       },
     });
-    client.requestAccessToken({ prompt: 'consent' });
+    client.requestAccessToken({ prompt: 'select_account' });
   });
 
-  memoryAccessToken = token;
+  const token = tokenResult.token;
+  setDriveAccessToken(token, tokenResult.expiresInSec);
 
   try {
     const profileRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
@@ -688,8 +764,10 @@ export function createDemoGoogleProfile(): GoogleUserProfile {
 export async function requestInteractiveDriveToken(
   customClientId?: string
 ): Promise<string | null> {
-  if (memoryAccessToken) return memoryAccessToken;
+  const existing = hydrateValidDriveToken();
+  if (existing) return existing;
   if (isCapacitorNative()) return null;
+  if (silentRefreshPromise) return silentRefreshPromise;
 
   const clientId = (
     customClientId ||
@@ -699,45 +777,73 @@ export async function requestInteractiveDriveToken(
   ).trim();
   if (!clientId) return null;
 
-  try {
-    await loadGsiScript();
-    const oauth2 = window.google?.accounts?.oauth2;
-    if (!oauth2) return null;
+  silentRefreshPromise = (async () => {
+    try {
+      await loadGsiScript();
+      const oauth2 = window.google?.accounts?.oauth2;
+      if (!oauth2) return null;
 
-    const token = await new Promise<string | null>((resolve) => {
-      let settled = false;
-      const timer = window.setTimeout(() => {
-        if (!settled) {
+      const result = await new Promise<{ token: string; expiresInSec: number | null } | null>((resolve) => {
+        let settled = false;
+        const timer = window.setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            resolve(null);
+          }
+        }, 12000);
+
+        const finish = (val: { token: string; expiresInSec: number | null } | null) => {
+          if (settled) return;
           settled = true;
-          resolve(null);
-        }
-      }, 30000);
+          window.clearTimeout(timer);
+          resolve(val);
+        };
 
-      const finish = (val: string | null) => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timer);
-        resolve(val);
-      };
-
-      const client = oauth2.initTokenClient({
-        client_id: clientId,
-        scope: DRIVE_SCOPE,
-        callback: (resp) => {
-          finish(resp.access_token || null);
-        },
-        error_callback: () => finish(null),
+        const client = oauth2.initTokenClient({
+          client_id: clientId,
+          scope: DRIVE_SCOPE,
+          callback: (resp) => {
+            if (!resp.access_token) {
+              finish(null);
+              return;
+            }
+            const parsedExp =
+              typeof resp.expires_in === 'number'
+                ? resp.expires_in
+                : Number.parseInt(String(resp.expires_in ?? ''), 10);
+            finish({
+              token: resp.access_token,
+              expiresInSec: Number.isFinite(parsedExp) && parsedExp > 0 ? parsedExp : null,
+            });
+          },
+          error_callback: () => finish(null),
+        });
+        client.requestAccessToken({ prompt: '' });
       });
-      client.requestAccessToken({ prompt: '' });
-    });
 
-    if (token) {
-      memoryAccessToken = token;
+      if (result?.token) {
+        setDriveAccessToken(result.token, result.expiresInSec);
+        return result.token;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      silentRefreshPromise = null;
     }
-    return token;
-  } catch {
-    return null;
-  }
+  })();
+
+  return silentRefreshPromise;
+}
+
+export async function ensureDriveAccessToken(
+  customClientId?: string
+): Promise<string | null> {
+  const cached = hydrateValidDriveToken();
+  if (cached) return cached;
+  if (isCapacitorNative()) return null;
+  if (!auth.currentUser) return null;
+  return requestInteractiveDriveToken(customClientId);
 }
 
 export interface DriveFolderOption {
@@ -746,18 +852,19 @@ export interface DriveFolderOption {
 }
 
 export async function listDriveFolders(): Promise<DriveFolderOption[]> {
-  if (!memoryAccessToken) {
+  const accessToken = hydrateValidDriveToken();
+  if (!accessToken) {
     throw new Error('DRIVE_CONSENT_REQUIRED');
   }
   const q = encodeURIComponent("mimeType = 'application/vnd.google-apps.folder' and trashed = false");
   const res = await fetch(
     `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime desc&pageSize=30&fields=files(id,name)&spaces=drive`,
     {
-      headers: { Authorization: `Bearer ${memoryAccessToken}` },
+      headers: { Authorization: `Bearer ${accessToken}` },
     }
   );
   if (res.status === 401) {
-    memoryAccessToken = null;
+    setDriveAccessToken(null);
     throw new Error('SESSION_EXPIRED');
   }
   if (!res.ok) {
@@ -783,7 +890,8 @@ export async function ensureDriveAppFolder(
     return 'demo-folder-al-idrisi-scan';
   }
 
-  if (!memoryAccessToken) {
+  const accessToken = hydrateValidDriveToken();
+  if (!accessToken) {
     throw new Error('DRIVE_CONSENT_REQUIRED');
   }
 
@@ -792,11 +900,11 @@ export async function ensureDriveAppFolder(
       const verifyRes = await fetch(
         `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(existingFolderId)}?fields=id,name,trashed`,
         {
-          headers: { Authorization: `Bearer ${memoryAccessToken}` },
+          headers: { Authorization: `Bearer ${accessToken}` },
         }
       );
       if (verifyRes.status === 401) {
-        memoryAccessToken = null;
+        setDriveAccessToken(null);
         throw new Error('SESSION_EXPIRED');
       }
       if (verifyRes.ok) {
@@ -822,12 +930,12 @@ export async function ensureDriveAppFolder(
   const listRes = await fetch(
     `https://www.googleapis.com/drive/v3/files?q=${query}&fields=files(id,name)&spaces=drive`,
     {
-      headers: { Authorization: `Bearer ${memoryAccessToken}` },
+      headers: { Authorization: `Bearer ${accessToken}` },
     }
   );
 
   if (listRes.status === 401) {
-    memoryAccessToken = null;
+    setDriveAccessToken(null);
     throw new Error('SESSION_EXPIRED');
   }
 
@@ -845,7 +953,7 @@ export async function ensureDriveAppFolder(
   const createRes = await fetch('https://www.googleapis.com/drive/v3/files', {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${memoryAccessToken}`,
+      Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -855,7 +963,7 @@ export async function ensureDriveAppFolder(
   });
 
   if (createRes.status === 401) {
-    memoryAccessToken = null;
+    setDriveAccessToken(null);
     throw new Error('SESSION_EXPIRED');
   }
 
@@ -885,7 +993,8 @@ export async function uploadDocumentToDrive(
     };
   }
 
-  if (!memoryAccessToken) {
+  const accessToken = hydrateValidDriveToken();
+  if (!accessToken) {
     throw new Error('DRIVE_CONSENT_REQUIRED');
   }
 
@@ -907,14 +1016,14 @@ export async function uploadDocumentToDrive(
     {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${memoryAccessToken}`,
+        Authorization: `Bearer ${accessToken}`,
       },
       body: form,
     }
   );
 
   if (uploadRes.status === 401) {
-    memoryAccessToken = null;
+    setDriveAccessToken(null);
     throw new Error('SESSION_EXPIRED');
   }
 
@@ -941,7 +1050,8 @@ export async function uploadJsonPackageToDrive(
     await new Promise((r) => setTimeout(r, 250));
     return { driveFileId: existingDriveFileId || `demo-batch-${Date.now()}` };
   }
-  if (!memoryAccessToken) {
+  const accessToken = hydrateValidDriveToken();
+  if (!accessToken) {
     throw new Error('DRIVE_CONSENT_REQUIRED');
   }
 
@@ -961,12 +1071,12 @@ export async function uploadJsonPackageToDrive(
       `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingDriveFileId)}?uploadType=multipart&fields=id,webViewLink`,
       {
         method: 'PATCH',
-        headers: { Authorization: `Bearer ${memoryAccessToken}` },
+        headers: { Authorization: `Bearer ${accessToken}` },
         body: updateForm,
       }
     );
     if (patchRes.status === 401) {
-      memoryAccessToken = null;
+      setDriveAccessToken(null);
       throw new Error('SESSION_EXPIRED');
     }
     if (patchRes.ok) {
@@ -1000,12 +1110,12 @@ export async function uploadJsonPackageToDrive(
     'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink',
     {
       method: 'POST',
-      headers: { Authorization: `Bearer ${memoryAccessToken}` },
+      headers: { Authorization: `Bearer ${accessToken}` },
       body: form,
     }
   );
   if (createRes.status === 401) {
-    memoryAccessToken = null;
+    setDriveAccessToken(null);
     throw new Error('SESSION_EXPIRED');
   }
   if (!createRes.ok) {
@@ -1023,20 +1133,21 @@ export async function downloadDriveJson<T>(driveFileId: string): Promise<T> {
 }
 
 export async function renameDriveFile(driveFileId: string, newName: string): Promise<void> {
-  if (!memoryAccessToken || !driveFileId || !newName.trim()) return;
+  const accessToken = hydrateValidDriveToken();
+  if (!accessToken || !driveFileId || !newName.trim()) return;
   const res = await fetch(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId)}`,
     {
       method: 'PATCH',
       headers: {
-        Authorization: `Bearer ${memoryAccessToken}`,
+        Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ name: newName.trim() }),
     }
   );
   if (res.status === 401) {
-    memoryAccessToken = null;
+    setDriveAccessToken(null);
     throw new Error('SESSION_EXPIRED');
   }
 }
@@ -1053,7 +1164,8 @@ export interface RemoteDriveFileItem {
 export async function listDriveAppFolderFiles(
   folderId: string
 ): Promise<RemoteDriveFileItem[]> {
-  if (!memoryAccessToken || !folderId) return [];
+  const accessToken = hydrateValidDriveToken();
+  if (!accessToken || !folderId) return [];
 
   const q = encodeURIComponent(
     `'${folderId.replace(/'/g, "\\'")}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`
@@ -1061,11 +1173,11 @@ export async function listDriveAppFolderFiles(
   const res = await fetch(
     `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=createdTime desc&pageSize=80&fields=files(id,name,mimeType,size,webViewLink,createdTime)`,
     {
-      headers: { Authorization: `Bearer ${memoryAccessToken}` },
+      headers: { Authorization: `Bearer ${accessToken}` },
     }
   );
   if (res.status === 401) {
-    memoryAccessToken = null;
+    setDriveAccessToken(null);
     throw new Error('SESSION_EXPIRED');
   }
   if (!res.ok) return [];
@@ -1092,17 +1204,18 @@ export async function listDriveAppFolderFiles(
 }
 
 export async function downloadDriveFileBlob(driveFileId: string): Promise<Blob> {
-  if (!memoryAccessToken) {
+  const accessToken = hydrateValidDriveToken();
+  if (!accessToken) {
     throw new Error('DRIVE_CONSENT_REQUIRED');
   }
   const res = await fetch(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId)}?alt=media`,
     {
-      headers: { Authorization: `Bearer ${memoryAccessToken}` },
+      headers: { Authorization: `Bearer ${accessToken}` },
     }
   );
   if (res.status === 401) {
-    memoryAccessToken = null;
+    setDriveAccessToken(null);
     throw new Error('SESSION_EXPIRED');
   }
   if (!res.ok) {
@@ -1112,19 +1225,20 @@ export async function downloadDriveFileBlob(driveFileId: string): Promise<Blob> 
 }
 
 export async function trashDriveFile(driveFileId: string): Promise<void> {
-  if (!memoryAccessToken || !driveFileId) return;
+  const accessToken = hydrateValidDriveToken();
+  if (!accessToken || !driveFileId) return;
   const res = await fetch(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId)}`,
     {
       method: 'PATCH',
       headers: {
-        Authorization: `Bearer ${memoryAccessToken}`,
+        Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ trashed: true }),
     }
   );
   if (res.status === 401) {
-    memoryAccessToken = null;
+    setDriveAccessToken(null);
   }
 }
