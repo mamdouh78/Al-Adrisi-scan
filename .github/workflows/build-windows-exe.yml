@@ -88,7 +88,7 @@ jobs:
           TARGET_SHA: ${{ github.sha }}
         run: |
           RELEASE_BODY=$(cat <<EOF
-          Latest release for **iSCAN v${APP_VER}** — permanent fixed download links (never change between versions):
+          Latest release for **I-Scan v${APP_VER}** — permanent fixed download links (never change between versions):
 
           - **Android (APK)**: https://github.com/${REPO_SLUG}/releases/download/latest/iscan-latest.apk
           - **Windows (EXE)**: https://github.com/${REPO_SLUG}/releases/download/latest/iSCAN-Setup-latest.exe
@@ -102,7 +102,7 @@ jobs:
             fi
             gh release create latest \
               --target "$TARGET_SHA" \
-              --title "iSCAN v${APP_VER}" \
+              --title "I-Scan v${APP_VER}" \
               --notes "$RELEASE_BODY" \
               --latest >/dev/null 2>&1 || sleep 3
           done
@@ -120,7 +120,7 @@ jobs:
 
           # Refresh release title/notes and keep it marked as Latest
           gh release edit latest \
-            --title "iSCAN v${APP_VER}" \
+            --title "I-Scan v${APP_VER}" \
             --notes "$RELEASE_BODY" \
             --latest || true
 

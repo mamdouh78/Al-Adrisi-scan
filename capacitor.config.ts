@@ -4,7 +4,7 @@ const liveServerUrl = process.env.CAPACITOR_SERVER_URL?.trim();
 
 const config: CapacitorConfig = {
   appId: 'com.elidrise.iscan',
-  appName: 'iSCAN',
+  appName: 'I-Scan',
   webDir: 'dist',
   android: {
     allowMixedContent: true,

@@ -1,8 +1,8 @@
 {
-  "name": "react-example",
+  "name": "i-scan",
   "private": true,
   "version": "1.7.21",
-  "description": "الإدريسي سكان - ماسح ضوئي ذكي للمستندات والبطاقات الشخصية مع تنسيق A4 وتصدير PDF و Word",
+  "description": "I-Scan - ماسح ضوئي ذكي للمستندات والبطاقات الشخصية مع تنسيق A4 وتصدير PDF و Word",
   "author": "Eng. Mamdouh Idris",
   "type": "module",
   "main": "electron/main.cjs",
@@ -58,11 +58,11 @@
   },
   "build": {
     "appId": "com.elidrise.iscan",
-    "productName": "iSCAN",
+    "productName": "I-Scan",
     "compression": "maximum",
     "directories": {
       "output": "dist-desktop",
-      "buildResources": "build"
+      "buildResources": "desktop-assets"
     },
     "files": [
       "dist/**/*",
@@ -71,7 +71,7 @@
       "package.json"
     ],
     "win": {
-      "icon": "build/icon.ico",
+      "icon": "desktop-assets/icon.ico",
       "artifactName": "iSCAN-Setup-latest.${ext}",
       "target": [
         {
@@ -87,8 +87,11 @@
       "allowToChangeInstallationDirectory": true,
       "differentialPackage": false,
       "deleteAppDataOnUninstall": false,
-      "installerIcon": "build/icon.ico",
-      "uninstallerIcon": "build/icon.ico"
+      "shortcutName": "I-Scan",
+      "uninstallDisplayName": "I-Scan",
+      "installerIcon": "desktop-assets/icon.ico",
+      "uninstallerIcon": "desktop-assets/icon.ico",
+      "installerHeaderIcon": "desktop-assets/icon.ico"
     }
   }
 }

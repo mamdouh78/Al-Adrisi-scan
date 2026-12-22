@@ -96,18 +96,34 @@ if (fs.existsSync(proguardPath)) {
   fs.writeFileSync(proguardPath, requiredProguard.trimStart(), 'utf-8');
 }
 
-// 2. Update strings.xml with iSCAN app name
+// 2. Update strings.xml with I-Scan app name
 const stringsPath = path.join(androidDir, 'app', 'src', 'main', 'res', 'values', 'strings.xml');
 if (fs.existsSync(stringsPath)) {
   let stringsXml = fs.readFileSync(stringsPath, 'utf-8');
-  stringsXml = stringsXml
-    .replace(/<string name="app_name">[^<]*<\/string>/, '<string name="app_name">iSCAN</string>')
-    .replace(
-      /<string name="title_activity_main">[^<]*<\/string>/,
-      '<string name="title_activity_main">iSCAN</string>'
+  if (/<string name="app_name">[^<]*<\/string>/.test(stringsXml)) {
+    stringsXml = stringsXml.replace(
+      /<string name="app_name">[^<]*<\/string>/,
+      '<string name="app_name">I-Scan</string>'
     );
+  } else {
+    stringsXml = stringsXml.replace(
+      '</resources>',
+      '    <string name="app_name">I-Scan</string>\n</resources>'
+    );
+  }
+  if (/<string name="title_activity_main">[^<]*<\/string>/.test(stringsXml)) {
+    stringsXml = stringsXml.replace(
+      /<string name="title_activity_main">[^<]*<\/string>/,
+      '<string name="title_activity_main">I-Scan</string>'
+    );
+  } else {
+    stringsXml = stringsXml.replace(
+      '</resources>',
+      '    <string name="title_activity_main">I-Scan</string>\n</resources>'
+    );
+  }
   fs.writeFileSync(stringsPath, stringsXml, 'utf-8');
-  console.log('Updated strings.xml with app name iSCAN');
+  console.log('Updated strings.xml with app name I-Scan');
 }
 
 // 3. Update adaptive icon background color to brand dark navy (#112236)
@@ -137,6 +153,23 @@ if (fs.existsSync(manifestPath)) {
       '<application\n        android:usesCleartextTraffic="true"'
     );
   }
+
+  // Ensure Android installer and launcher display @string/app_name ("I-Scan") instead of package name
+  manifest = manifest.replace(/<application\b([^>]*)>/, (full, attrs) => {
+    if (/android:label\s*=/.test(attrs)) {
+      return full.replace(/android:label\s*=\s*"[^"]*"/, 'android:label="@string/app_name"');
+    }
+    return `<application\n        android:label="@string/app_name"${attrs}>`;
+  });
+  manifest = manifest.replace(/<activity\b([^>]*MainActivity[^>]*)>/, (full, attrs) => {
+    if (/android:label\s*=/.test(attrs)) {
+      return full.replace(
+        /android:label\s*=\s*"[^"]*"/,
+        'android:label="@string/title_activity_main"'
+      );
+    }
+    return `<activity\n            android:label="@string/title_activity_main"${attrs}>`;
+  });
 
   const requiredPermissions = [
     '<uses-permission android:name="android.permission.CAMERA" />',
@@ -1112,7 +1145,7 @@ public class MainActivity extends BridgeActivity {
         header.setPadding(padH, padV, padH, padV);
 
         TextView titleView = new TextView(MainActivity.this);
-        titleView.setText("Google Sign-In · الإدريسي سكان");
+        titleView.setText("Google Sign-In · I-Scan");
         titleView.setTextColor(Color.WHITE);
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
