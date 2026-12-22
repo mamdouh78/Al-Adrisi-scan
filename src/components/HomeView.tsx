@@ -68,6 +68,7 @@ interface HomeViewProps {
   onOpenFiles: () => void;
   onOpenSync: () => void;
   onEditPage: (pageId: string) => void;
+  onScanHardware?: () => Promise<void>;
   onImportPhotos: (files: FileList) => Promise<void>;
   onLoadSampleDoc: () => Promise<void>;
 }
@@ -100,6 +101,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onEditPage,
   onImportPhotos,
   onLoadSampleDoc,
+  onScanHardware,
 }) => {
   const isRtl = lang === 'ar';
   const [searchQuery, setSearchQuery] = useState('');
@@ -249,13 +251,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div className="flex items-center gap-3.5 min-w-0">
             <img
               src={appIconUrl}
-              alt={isRtl ? 'الإدريسي سكان' : 'Al-Idrisi Scan'}
+              alt="I-Scan"
               referrerPolicy="no-referrer"
-              className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl object-cover border border-white/25 shadow-lg shrink-0"
+              className="w-20 h-20 sm:w-24 sm:h-24 object-contain shrink-0 drop-shadow-md"
             />
             <div className="min-w-0 space-y-0.5 sm:space-y-1">
               <h1 className="text-base sm:text-2xl font-display font-black tracking-tight text-white leading-snug">
-                {isRtl ? 'Iscan -مسح ذكى فائق السرعه' : 'iSCAN — Fast Smart Scanner'}
+                {isRtl ? 'I-Scan — مسح ذكي فائق السرعة' : 'I-Scan — Fast Smart Scanner'}
               </h1>
               <p className="text-xs sm:text-sm text-slate-100 leading-relaxed line-clamp-2">
                 {isRtl
@@ -265,22 +267,22 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2 pt-1">
+          <div className="grid grid-cols-2 gap-1.5 sm:gap-2 pt-1">
             <button
               type="button"
               onClick={onOpenCapture}
-              className="min-h-[46px] px-3.5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-95 text-slate-950 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition-all duration-300 cursor-pointer group hover:shadow-md"
+              className="min-h-[44px] sm:min-h-[46px] px-2 sm:px-3.5 py-2 sm:py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-95 text-slate-950 text-[11px] sm:text-sm font-extrabold flex items-center justify-center gap-1.5 sm:gap-2 shadow-sm transition-all duration-300 cursor-pointer group hover:shadow-md"
             >
               <Camera className="w-4 h-4 shrink-0 transition-transform duration-300 group-hover:scale-125 group-hover:-rotate-12" />
-              <span>{isRtl ? 'التقاط مستند' : 'Scan Document'}</span>
+              <span className="truncate">{isRtl ? 'التقاط مستند' : 'Scan Document'}</span>
             </button>
             <button
               type="button"
               onClick={() => photoInputRef.current?.click()}
-              className="min-h-[46px] px-3.5 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 active:scale-95 border border-white/30 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 backdrop-blur-sm transition-all duration-300 cursor-pointer group hover:shadow-md"
+              className="min-h-[44px] sm:min-h-[46px] px-2 sm:px-3.5 py-2 sm:py-2.5 rounded-xl bg-white/15 hover:bg-white/25 active:scale-95 border border-white/30 text-white text-[11px] sm:text-sm font-bold flex items-center justify-center gap-1.5 sm:gap-2 backdrop-blur-sm transition-all duration-300 cursor-pointer group hover:shadow-md"
             >
               <ImagePlus className="w-4 h-4 shrink-0 transition-transform duration-300 group-hover:scale-125 group-hover:rotate-6" />
-              <span>{isRtl ? 'استيراد صور' : 'Import Photos'}</span>
+              <span className="truncate">{isRtl ? 'استيراد صور' : 'Import Photos'}</span>
             </button>
           </div>
         </div>
@@ -328,14 +330,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
       </div>
 
       {/* 2x4 Quick Service Icon Grid (Custom Multi-Tone Tool Icons) */}
-      <section className="bg-white border border-slate-200/80 rounded-3xl p-4 sm:p-5 shadow-xs">
-        <div className="grid grid-cols-4 gap-y-5 gap-x-2 sm:gap-x-4">
+      <section className="bg-white border border-slate-200/80 rounded-3xl p-3 sm:p-5 shadow-xs">
+        <div className="grid grid-cols-4 gap-y-4 sm:gap-y-5 gap-x-1 sm:gap-x-4">
           {quickActions.map((act, idx) => (
             <button
               key={act.id}
               type="button"
               onClick={act.onClick}
-              className="flex flex-col items-center gap-2 group cursor-pointer min-h-[78px] py-1 rounded-2xl hover:bg-slate-50/80 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 active:scale-95"
+              className="flex flex-col items-center gap-1.5 sm:gap-2 group cursor-pointer min-h-[72px] sm:min-h-[78px] py-1 px-0.5 rounded-2xl hover:bg-slate-50/80 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 active:scale-95 min-w-0"
             >
               <div
                 className="animate-icon-breath"
@@ -343,7 +345,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               >
                 <ToolIcon id={act.iconId} />
               </div>
-              <span className="text-[11px] sm:text-xs font-semibold text-slate-800 text-center leading-snug line-clamp-2 transition-colors duration-200 group-hover:text-teal-700">
+              <span className="text-[10px] sm:text-xs font-semibold text-slate-800 text-center leading-tight line-clamp-2 w-full transition-colors duration-200 group-hover:text-teal-700">
                 {act.label}
               </span>
             </button>
@@ -654,7 +656,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       <footer className="bg-white border border-slate-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="text-xs text-slate-600 font-medium">
           <span className="font-bold text-slate-900">
-            {isRtl ? 'الإدريسي سكان' : 'Al-Idrisi Scan'}
+            I-Scan
           </span>
           {' · '}
           <span className="font-mono-num text-teal-700 font-semibold">

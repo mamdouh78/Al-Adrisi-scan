@@ -72,7 +72,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       items: [
         { id: 'import-photos', label: isRtl ? 'استيراد صور' : 'Import Photos', keywords: 'import photos gallery معرض صور' },
         { id: 'import-files', label: isRtl ? 'استيراد ملفات' : 'Import Files', keywords: 'import files pdf ملفات' },
-        { id: 'scan-device', label: isRtl ? 'ماسح ضوئي خارجي (TWAIN/WIA)' : 'Connect Physical Scanner', keywords: 'scanner twain wia مسح ضوئي خارجي طابعة' },
+        { id: 'scan-device', label: isRtl ? 'سحب من الماسح (WIA)' : 'Scanner (WIA)', keywords: 'scanner twain wia مسح ضوئي خارجي طابعة سحب كمبيوتر' },
       ],
     },
     {
@@ -205,7 +205,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                 </h2>
                 <span className="text-xs font-mono-num text-slate-400">{section.items.length}</span>
               </div>
-              <div className="grid grid-cols-4 sm:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 gap-y-5 gap-x-2 sm:gap-x-4">
+              <div className="grid grid-cols-3 min-[360px]:grid-cols-4 sm:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 gap-y-4 sm:gap-y-5 gap-x-1.5 sm:gap-x-4">
                 {section.items.map((item) => (
                   <button
                     key={item.id}
@@ -219,10 +219,10 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                         onTriggerTool(item.id);
                       }
                     }}
-                    className="flex flex-col items-center gap-2 group cursor-pointer min-h-[82px] py-1 px-0.5 rounded-2xl hover:bg-slate-50/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+                    className="flex flex-col items-center gap-1.5 sm:gap-2 group cursor-pointer min-h-[76px] sm:min-h-[82px] py-1 px-0.5 rounded-2xl hover:bg-slate-50/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 min-w-0"
                   >
                     <ToolIcon id={item.id} />
-                    <span className="text-[11px] sm:text-xs font-semibold text-slate-800 text-center leading-snug line-clamp-2">
+                    <span className="text-[10px] sm:text-xs font-semibold text-slate-800 text-center leading-tight line-clamp-2 w-full">
                       {item.label}
                     </span>
                   </button>

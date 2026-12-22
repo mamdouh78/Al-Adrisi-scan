@@ -154,6 +154,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
   const [renamingBatchId, setRenamingBatchId] = useState<string | null>(null);
   const [renameBatchDraft, setRenameBatchDraft] = useState('');
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
+  const [menuAnchorRect, setMenuAnchorRect] = useState<DOMRect | null>(null);
   const [multiSelect, setMultiSelect] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
 
@@ -183,8 +184,21 @@ export const FilesView: React.FC<FilesViewProps> = ({
     [scanBatches]
   );
 
+  const uniqueDocs = useMemo(() => {
+    const seenIds = new Set<string>();
+    const seenNames = new Set<string>();
+    return savedDocs.filter((d) => {
+      if (d.driveFileId && seenIds.has(d.driveFileId)) return false;
+      if (d.driveFileId) seenIds.add(d.driveFileId);
+      const keyName = d.name.trim().toLowerCase();
+      if (seenNames.has(keyName)) return false;
+      seenNames.add(keyName);
+      return true;
+    });
+  }, [savedDocs]);
+
   const syncedDocsStats = useMemo(() => {
-    const synced = savedDocs.filter(
+    const synced = uniqueDocs.filter(
       (d) =>
         d.syncStatus === 'synced' ||
         d.syncStatus === 'queued' ||
@@ -198,11 +212,11 @@ export const FilesView: React.FC<FilesViewProps> = ({
       cloudOnlyCount,
       bothCopiesCount,
     };
-  }, [savedDocs]);
+  }, [uniqueDocs]);
 
   const filteredDocs = useMemo(
     () =>
-      savedDocs.filter((d) => {
+      uniqueDocs.filter((d) => {
         if (filter === 'batches') return false;
         if (
           filter === 'synced' &&
@@ -223,7 +237,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
         }
         return true;
       }),
-    [filter, savedDocs, search, selectedFolderId]
+    [filter, uniqueDocs, search, selectedFolderId]
   );
 
   const filteredBatches = useMemo(
@@ -269,14 +283,14 @@ export const FilesView: React.FC<FilesViewProps> = ({
     let pdf = 0;
     let docx = 0;
     let spreadsheet = 0;
-    for (const d of savedDocs) {
+    for (const d of uniqueDocs) {
       if (selectedFolderId && d.folderId !== selectedFolderId) continue;
       if (d.format === 'pdf') pdf += 1;
       else if (d.format === 'docx') docx += 1;
       else if (d.format === 'csv' || d.format === 'xlsx') spreadsheet += 1;
     }
     return { pdf, docx, spreadsheet };
-  }, [savedDocs, selectedFolderId]);
+  }, [uniqueDocs, selectedFolderId]);
 
   const filterButtons: { id: FileFilterTab; label: string }[] = [
     { id: 'all', label: isRtl ? 'الكل' : 'All' },
@@ -398,23 +412,23 @@ export const FilesView: React.FC<FilesViewProps> = ({
       </div>
 
       {/* Quick Format Filter Buttons (PDF / Word / Spreadsheet) */}
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
         <button
           type="button"
           onClick={() => setFilter((prev) => (prev === 'pdf' ? 'all' : 'pdf'))}
           aria-pressed={filter === 'pdf'}
-          className={`min-h-[42px] px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+          className={`min-h-[40px] sm:min-h-[42px] px-1.5 sm:px-3 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 min-w-0 transition-colors cursor-pointer ${
             filter === 'pdf'
               ? 'bg-rose-600 border-rose-600 text-white shadow-xs'
               : 'bg-white border-slate-200 hover:border-rose-300 text-slate-800'
           }`}
         >
           <FileText
-            className={`w-4 h-4 shrink-0 ${filter === 'pdf' ? 'text-white' : 'text-rose-600'}`}
+            className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${filter === 'pdf' ? 'text-white' : 'text-rose-600'}`}
           />
           <span className="truncate">PDF</span>
           <span
-            className={`text-[11px] font-mono-num ${
+            className={`text-[10px] sm:text-[11px] font-mono-num shrink-0 ${
               filter === 'pdf' ? 'text-rose-100' : 'text-slate-400'
             }`}
           >
@@ -426,18 +440,18 @@ export const FilesView: React.FC<FilesViewProps> = ({
           type="button"
           onClick={() => setFilter((prev) => (prev === 'docx' ? 'all' : 'docx'))}
           aria-pressed={filter === 'docx'}
-          className={`min-h-[42px] px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+          className={`min-h-[40px] sm:min-h-[42px] px-1.5 sm:px-3 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 min-w-0 transition-colors cursor-pointer ${
             filter === 'docx'
               ? 'bg-blue-600 border-blue-600 text-white shadow-xs'
               : 'bg-white border-slate-200 hover:border-blue-300 text-slate-800'
           }`}
         >
           <FileText
-            className={`w-4 h-4 shrink-0 ${filter === 'docx' ? 'text-white' : 'text-blue-600'}`}
+            className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${filter === 'docx' ? 'text-white' : 'text-blue-600'}`}
           />
           <span className="truncate">Word</span>
           <span
-            className={`text-[11px] font-mono-num ${
+            className={`text-[10px] sm:text-[11px] font-mono-num shrink-0 ${
               filter === 'docx' ? 'text-blue-100' : 'text-slate-400'
             }`}
           >
@@ -449,18 +463,18 @@ export const FilesView: React.FC<FilesViewProps> = ({
           type="button"
           onClick={() => setFilter((prev) => (prev === 'csv' ? 'all' : 'csv'))}
           aria-pressed={filter === 'csv'}
-          className={`min-h-[42px] px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+          className={`min-h-[40px] sm:min-h-[42px] px-1.5 sm:px-3 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 min-w-0 transition-colors cursor-pointer ${
             filter === 'csv'
               ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
               : 'bg-white border-slate-200 hover:border-emerald-300 text-slate-800'
           }`}
         >
           <FileSpreadsheet
-            className={`w-4 h-4 shrink-0 ${filter === 'csv' ? 'text-white' : 'text-emerald-600'}`}
+            className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${filter === 'csv' ? 'text-white' : 'text-emerald-600'}`}
           />
-          <span className="truncate">{isRtl ? 'جداول' : 'Spreadsheet'}</span>
+          <span className="truncate">{isRtl ? 'جداول' : 'Excel'}</span>
           <span
-            className={`text-[11px] font-mono-num ${
+            className={`text-[10px] sm:text-[11px] font-mono-num shrink-0 ${
               filter === 'csv' ? 'text-emerald-100' : 'text-slate-400'
             }`}
           >
@@ -470,34 +484,34 @@ export const FilesView: React.FC<FilesViewProps> = ({
       </div>
 
       {/* 3 Quick Top Cards: Create Folder, Import Photos, Import Files (Matches Screenshot 2) */}
-      <div className="grid grid-cols-3 gap-2.5">
+      <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
         <button
           type="button"
           onClick={() => setShowNewFolderBox((v) => !v)}
-          className="bg-white border border-slate-200 hover:border-teal-600 rounded-2xl p-3 flex flex-col items-center justify-center gap-2 min-h-[88px] transition-colors cursor-pointer group"
+          className="bg-white border border-slate-200 hover:border-teal-600 rounded-2xl p-2 sm:p-3 flex flex-col items-center justify-center gap-1.5 sm:gap-2 min-h-[78px] sm:min-h-[88px] transition-colors cursor-pointer group min-w-0"
         >
           <ToolIcon id="new-folder" size="sm" />
-          <span className="text-xs font-semibold text-slate-800">
+          <span className="text-[10px] sm:text-xs font-semibold text-slate-800 text-center leading-tight line-clamp-1">
             {isRtl ? 'إنشاء مجلد' : 'New Folder'}
           </span>
         </button>
         <button
           type="button"
           onClick={() => photoInputRef.current?.click()}
-          className="bg-white border border-slate-200 hover:border-teal-600 rounded-2xl p-3 flex flex-col items-center justify-center gap-2 min-h-[88px] transition-colors cursor-pointer group"
+          className="bg-white border border-slate-200 hover:border-teal-600 rounded-2xl p-2 sm:p-3 flex flex-col items-center justify-center gap-1.5 sm:gap-2 min-h-[78px] sm:min-h-[88px] transition-colors cursor-pointer group min-w-0"
         >
           <ToolIcon id="import-photos" size="sm" />
-          <span className="text-xs font-semibold text-slate-800">
+          <span className="text-[10px] sm:text-xs font-semibold text-slate-800 text-center leading-tight line-clamp-1">
             {isRtl ? 'استيراد صور' : 'Import Photos'}
           </span>
         </button>
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          className="bg-white border border-slate-200 hover:border-teal-600 rounded-2xl p-3 flex flex-col items-center justify-center gap-2 min-h-[88px] transition-colors cursor-pointer group"
+          className="bg-white border border-slate-200 hover:border-teal-600 rounded-2xl p-2 sm:p-3 flex flex-col items-center justify-center gap-1.5 sm:gap-2 min-h-[78px] sm:min-h-[88px] transition-colors cursor-pointer group min-w-0"
         >
           <ToolIcon id="import-files" size="sm" />
-          <span className="text-xs font-semibold text-slate-800">
+          <span className="text-[10px] sm:text-xs font-semibold text-slate-800 text-center leading-tight line-clamp-1">
             {isRtl ? 'استيراد ملفات' : 'Import Files'}
           </span>
         </button>
@@ -1131,7 +1145,11 @@ export const FilesView: React.FC<FilesViewProps> = ({
                           <div className="relative">
                             <button
                               type="button"
-                              onClick={() => setOpenMenuKey(itemKey)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setMenuAnchorRect(e.currentTarget.getBoundingClientRect());
+                                setOpenMenuKey(itemKey);
+                              }}
                               aria-label={isRtl ? 'خيارات المجلد' : 'Folder options'}
                               className="w-9 h-9 rounded-xl hover:bg-slate-100 text-slate-500 flex items-center justify-center cursor-pointer"
                             >
@@ -1141,6 +1159,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
                               lang={lang}
                               itemKey={itemKey}
                               openMenuKey={openMenuKey}
+                              anchorRect={menuAnchorRect}
                               scanBatches={scanBatches}
                               savedDocs={savedDocs}
                               folders={folders}
@@ -1397,7 +1416,11 @@ export const FilesView: React.FC<FilesViewProps> = ({
                         <div className="relative">
                           <button
                             type="button"
-                            onClick={() => setOpenMenuKey(itemKey)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setMenuAnchorRect(e.currentTarget.getBoundingClientRect());
+                              setOpenMenuKey(itemKey);
+                            }}
                             aria-label={isRtl ? 'خيارات الملف' : 'File options'}
                             className="w-9 h-9 rounded-xl hover:bg-slate-100 text-slate-500 flex items-center justify-center cursor-pointer"
                           >
@@ -1407,6 +1430,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
                             lang={lang}
                             itemKey={itemKey}
                             openMenuKey={openMenuKey}
+                            anchorRect={menuAnchorRect}
                             scanBatches={scanBatches}
                             savedDocs={savedDocs}
                             folders={folders}

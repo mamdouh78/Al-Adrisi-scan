@@ -246,7 +246,7 @@ export const MeView: React.FC<MeViewProps> = ({
 
   const displayAccountTitle = user
     ? nickname.trim() || user.name || user.email
-    : nickname.trim() || (isRtl ? 'حساب الإدريسي سكان' : 'Al-Idrisi Workspace');
+    : nickname.trim() || (isRtl ? 'حساب I-Scan' : 'I-Scan Workspace');
 
   const usedMbFormatted = (totalBytes / (1024 * 1024)).toFixed(2);
   const quotaMbFormatted = (CLOUD_QUOTA_BYTES / (1024 * 1024)).toFixed(0);
@@ -406,7 +406,7 @@ export const MeView: React.FC<MeViewProps> = ({
         >
           <div className="space-y-0.5 min-w-0">
             <h3 className="text-sm sm:text-base font-display font-extrabold text-slate-900 truncate">
-              {isRtl ? 'الإدريسي سكان برو — مجاني بالكامل' : 'Al-Idrisi Scan Pro — Unlocked'}
+              {isRtl ? 'I-Scan برو — مجاني بالكامل' : 'I-Scan Pro — Unlocked'}
             </h3>
             <p className="text-xs text-slate-600 truncate">
               {isRtl
@@ -1263,8 +1263,8 @@ export const MeView: React.FC<MeViewProps> = ({
       {/* Footer Signature */}
       <p className="text-center text-xs text-slate-500 pb-2">
         {isRtl
-          ? `الإدريسي سكان · الإصدار ${APP_VERSION} · ${DESIGNER_CREDIT_AR}`
-          : `Al-Idrisi Scan · ${APP_VERSION} · ${DESIGNER_CREDIT_EN}`}
+          ? `I-Scan · الإصدار ${APP_VERSION} · ${DESIGNER_CREDIT_AR}`
+          : `I-Scan · ${APP_VERSION} · ${DESIGNER_CREDIT_EN}`}
       </p>
     </div>
   );

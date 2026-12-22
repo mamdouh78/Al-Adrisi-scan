@@ -30,6 +30,7 @@ interface FileActionPopoverProps {
   lang: Language;
   itemKey: string;
   openMenuKey: string | null;
+  anchorRect?: DOMRect | null;
   scanBatches: ScanBatchFolder[];
   savedDocs: SavedDocumentRecord[];
   folders: DocumentFolder[];
@@ -59,6 +60,7 @@ export const FileActionPopover: React.FC<FileActionPopoverProps> = ({
   lang,
   itemKey,
   openMenuKey,
+  anchorRect,
   scanBatches,
   savedDocs,
   folders,
@@ -94,14 +96,45 @@ export const FileActionPopover: React.FC<FileActionPopoverProps> = ({
 
   if (!batch && !doc) return null;
 
+  // Compute fixed position anchored to button rect so it never clips and opens upwards
+  let style: React.CSSProperties = {
+    position: 'fixed',
+    zIndex: 9999,
+    width: 240,
+    maxHeight: '320px',
+  };
+
+  if (anchorRect) {
+    const rect = anchorRect;
+    const popoverHeight = 300;
+    // Prefer opening above (upwards)
+    let top = rect.top - popoverHeight - 6;
+    if (top < 10) {
+      // If not enough room above, open below
+      top = rect.bottom + 6;
+    }
+    let left = isRtl ? rect.right - 240 : rect.left;
+    if (left < 10) left = 10;
+    if (left + 240 > window.innerWidth - 10) {
+      left = window.innerWidth - 250;
+    }
+    style.top = `${Math.max(8, top)}px`;
+    style.left = `${Math.max(8, left)}px`;
+  } else {
+    style.bottom = '80px';
+    style.left = '50%';
+    style.transform = 'translateX(-50%)';
+  }
+
   return (
     <>
-      {/* Invisible backdrop to close on outside click */}
-      <div className="fixed inset-0 z-40 bg-transparent" onClick={onClose} />
+      {/* Invisible backdrop to close on outside click instantly */}
+      <div className="fixed inset-0 z-[9998] bg-transparent" onClick={onClose} />
 
-      {/* Upwards Popover Menu anchored to the three dots button */}
+      {/* Upwards Fixed Popover Menu */}
       <div
-        className="absolute end-0 bottom-full mb-2 w-60 bg-white rounded-2xl border border-slate-200 shadow-2xl py-2 z-50 max-h-72 overflow-y-auto"
+        style={style}
+        className="bg-white rounded-2xl border border-slate-200 shadow-2xl py-2 overflow-y-auto animate-in fade-in zoom-in-95 duration-150"
         dir={isRtl ? 'rtl' : 'ltr'}
       >
         <div className="px-3 pb-2 border-b border-slate-100 mb-1">

@@ -77,13 +77,13 @@ const CONTAINER_THEMES: Record<VisualToolIconId, string> = {
 export const ToolIcon: React.FC<ToolIconProps> = ({ id, size = 'md' }) => {
   const boxClass =
     size === 'sm'
-      ? 'w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 icon-gleam transition-all duration-300 group-hover:-translate-y-1 group-hover:scale-105 group-hover:shadow-sm group-active:scale-95'
-      : 'w-13 h-13 sm:w-14 sm:h-14 rounded-2xl border shadow-xs flex items-center justify-center shrink-0 icon-gleam transition-all duration-300 ease-out group-hover:-translate-y-1.5 group-hover:scale-105 group-hover:shadow-md group-active:scale-90';
+      ? 'w-10 h-10 sm:w-11 sm:h-11 rounded-xl border flex items-center justify-center shrink-0 icon-gleam transition-all duration-300 group-hover:-translate-y-1 group-hover:scale-105 group-hover:shadow-sm group-active:scale-95'
+      : 'w-12 h-12 sm:w-14 sm:h-14 rounded-2xl border shadow-xs flex items-center justify-center shrink-0 icon-gleam transition-all duration-300 ease-out group-hover:-translate-y-1.5 group-hover:scale-105 group-hover:shadow-md group-active:scale-90';
 
   const svgClass =
     size === 'sm'
-      ? 'w-7 h-7 transition-transform duration-300 ease-out group-hover:scale-110'
-      : 'w-8 h-8 sm:w-9 sm:h-9 transition-transform duration-300 ease-out group-hover:scale-110 group-hover:rotate-1';
+      ? 'w-6 h-6 sm:w-7 sm:h-7 transition-transform duration-300 ease-out group-hover:scale-110'
+      : 'w-7 h-7 sm:w-9 sm:h-9 transition-transform duration-300 ease-out group-hover:scale-110 group-hover:rotate-1';
 
   return (
     <div className={`${boxClass} ${CONTAINER_THEMES[id]}`}>

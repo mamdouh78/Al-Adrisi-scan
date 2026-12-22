@@ -15,21 +15,21 @@ export const FULL_CORNERS: QuadCorners = [
 ];
 
 export const DEFAULT_ENHANCEMENTS: EnhancementSettings = {
-  filter: 'original',
-  shadowRemoval: 68,
-  glareReduction: 24,
-  brightness: 4,
-  contrast: 10,
-  sharpness: 26,
+  filter: 'enhanced_color',
+  shadowRemoval: 28,
+  glareReduction: 15,
+  brightness: 2,
+  contrast: 6,
+  sharpness: 22,
 };
 
 export const CARD_SAFE_ENHANCEMENTS: EnhancementSettings = {
   filter: 'original',
-  shadowRemoval: 36,
-  glareReduction: 18,
-  brightness: 2,
-  contrast: 6,
-  sharpness: 24,
+  shadowRemoval: 18,
+  glareReduction: 10,
+  brightness: 1,
+  contrast: 4,
+  sharpness: 20,
 };
 
 export function loadImage(src: string): Promise<HTMLImageElement> {
@@ -2020,7 +2020,7 @@ function applyEnhancements(canvas: HTMLCanvasElement, settings: EnhancementSetti
   const imgData = ctx.getImageData(0, 0, w, h);
   const data = imgData.data;
 
-  const shadowAmt = filter === 'pure_original' ? 0 : shadowRemoval / 100;
+  const shadowAmt = filter === 'pure_original' ? 0 : (shadowRemoval / 100) * 0.45;
   const glareAmt = glareReduction / 100;
   const bgField = shadowAmt > 0.02 ? estimateIlluminationField(data, w, h) : null;
 

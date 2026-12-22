@@ -229,7 +229,7 @@ export interface TranslationSchema {
 
 export const translations: Record<Language, TranslationSchema> = {
   ar: {
-    appName: 'الإدريسي سكان',
+    appName: 'I-Scan',
     nav: {
       capture: 'تصوير',
       edit: 'تنظيف',
@@ -440,7 +440,7 @@ export const translations: Record<Language, TranslationSchema> = {
       authErrorClientId: 'أدخل Google Client ID صحيح أولاً أو استخدم وضع المحاكاة التجريبي.',
     },
     guide: {
-      title: 'كيف تستخدم الإدريسي سكان؟',
+      title: 'كيف تستخدم I-Scan؟',
       step1Title: '1. التصوير أو الرفع',
       step1Desc: 'استخدم الكاميرا الخلفية في وضع الصفحة الواحدة، التصوير المتعدد للكتب، أو وضع البطاقة للوجه والظهر.',
       step2Title: '2. ضبط المنظور وإزالة الخيال',
@@ -455,7 +455,7 @@ export const translations: Record<Language, TranslationSchema> = {
     },
   },
   en: {
-    appName: 'Al-Idrisi Scan',
+    appName: 'I-Scan',
     nav: {
       capture: 'Capture',
       edit: 'Clean',
@@ -666,7 +666,7 @@ export const translations: Record<Language, TranslationSchema> = {
       authErrorClientId: 'Please enter a valid Google Client ID first or enable Demo Sync Mode.',
     },
     guide: {
-      title: 'How to use Al-Idrisi Scan',
+      title: 'How to use I-Scan',
       step1Title: '1. Capture or Upload',
       step1Desc: 'Use the rear camera in Single, Batch, or ID Card (Front & Back) mode, or pick images from your device.',
       step2Title: '2. Dewarp & Clean Shadows',

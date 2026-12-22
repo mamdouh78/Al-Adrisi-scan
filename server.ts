@@ -195,18 +195,18 @@ async function startServer() {
     try {
       const pkgPath = path.resolve(__dirname, 'package.json');
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
-      const rawVersion = String(pkg.version || '1.7.11').replace(/^v/, '');
+      const rawVersion = String(pkg.version || '1.7.21').replace(/^v/, '');
       res.json({
         version: `v${rawVersion}`,
         rawVersion,
-        appName: 'الإدريسي سكان',
+        appName: 'I-Scan',
         serverTime: new Date().toISOString(),
       });
     } catch {
       res.json({
-        version: 'v1.7.11',
-        rawVersion: '1.7.11',
-        appName: 'الإدريسي سكان',
+        version: 'v1.7.21',
+        rawVersion: '1.7.21',
+        appName: 'I-Scan',
         serverTime: new Date().toISOString(),
       });
     }

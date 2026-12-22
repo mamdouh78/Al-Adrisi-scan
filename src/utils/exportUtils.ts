@@ -623,7 +623,7 @@ export async function exportPagesToPptx(
 ): Promise<{ blob: Blob; sizeBytes: number }> {
   const pptx = new PptxGenJS();
   pptx.layout = 'LAYOUT_16x9';
-  pptx.author = 'Eng. Mamdouh Idris - Al-Idrisi Scan';
+  pptx.author = 'Eng. Mamdouh Idris - I-Scan';
   pptx.title = 'iSCAN Presentation';
 
   const slideW = 10;
@@ -659,7 +659,7 @@ export async function exportPagesToPptx(
 export async function shareBlobOrDownload(
   blob: Blob,
   filename: string,
-  title = 'الإدريسي سكان'
+  title = 'I-Scan'
 ): Promise<'shared' | 'downloaded'> {
   if (hasAndroidNativeBridge()) {
     const sharedNatively = await nativeShareBlob(blob, filename, title);
@@ -712,7 +712,7 @@ export async function shareBlobToTarget(
     driveWebLink?: string;
   }
 ): Promise<ShareTargetResult> {
-  const title = options?.title || 'الإدريسي سكان';
+  const title = options?.title || 'I-Scan';
   const caption = (options?.caption || filename).trim();
   const driveWebLink = options?.driveWebLink?.trim() || '';
   const combinedText = driveWebLink ? `${caption}\n${driveWebLink}` : caption;

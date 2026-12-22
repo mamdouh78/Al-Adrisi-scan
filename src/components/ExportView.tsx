@@ -149,7 +149,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
       onOpenShareSheet({
         blob: res.blob,
         filename,
-        title: lang === 'ar' ? 'الإدريسي سكان' : 'iSCAN',
+        title: 'I-Scan',
         driveWebLink: saved.driveWebLink,
         sizeBytes: res.blob.size,
         format: 'pdf',
@@ -159,7 +159,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
     const outcome = await shareBlobOrDownload(
       res.blob,
       filename,
-      lang === 'ar' ? 'الإدريسي سكان' : 'iSCAN'
+      'I-Scan'
     );
     if (outcome === 'downloaded') {
       showTempStatus(t.shareUnsupported);
@@ -173,7 +173,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
     const filename = resolveFilename();
     const saved = await onSaveExportedPdf(filename, res, compression);
     const outcome = await shareBlobToTarget(res.blob, filename, 'whatsapp', {
-      title: lang === 'ar' ? 'الإدريسي سكان' : 'iSCAN',
+      title: 'I-Scan',
       caption: filename.replace(/\.pdf$/i, ''),
       driveWebLink: saved.driveWebLink,
     });

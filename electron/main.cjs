@@ -153,23 +153,225 @@ async function startEmbeddedServer() {
     res.setHeader('Pragma', 'no-cache');
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
-      const rawVersion = String(pkg.version || '1.7.20').replace(/^v/, '');
+      const rawVersion = String(pkg.version || '1.7.21').replace(/^v/, '');
       res.json({
         version: `v${rawVersion}`,
         rawVersion,
-        appName: 'الإدريسي سكان',
+        appName: 'I-Scan',
         desktop: true,
         serverTime: new Date().toISOString(),
       });
     } catch {
       res.json({
-        version: 'v1.7.20',
-        rawVersion: '1.7.20',
-        appName: 'الإدريسي سكان',
+        version: 'v1.7.21',
+        rawVersion: '1.7.21',
+        appName: 'I-Scan',
         desktop: true,
         serverTime: new Date().toISOString(),
       });
     }
+  });
+
+  let hardwareScanInFlight = false;
+
+  expressApp.get('/api/desktop/scanners', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (process.platform !== 'win32') {
+      res.json({ supported: false, devices: [] });
+      return;
+    }
+    const listScript = [
+      'try {',
+      '  $dm = New-Object -ComObject WIA.DeviceManager',
+      '  $list = @()',
+      '  foreach ($info in $dm.DeviceInfos) {',
+      '    if ($info.Type -eq 1) {',
+      '      $name = [string]$info.Properties("Name").Value',
+      '      if (-not $name) { $name = "Scanner" }',
+      '      $list += $name',
+      '    }',
+      '  }',
+      '  ConvertTo-Json -InputObject @($list) -Compress',
+      '} catch {',
+      '  Write-Output "[]"',
+      '}',
+    ].join('\r\n');
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', listScript],
+      { windowsHide: true }
+    );
+    let stdout = '';
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch {}
+    }, 10000);
+    child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf-8'); });
+    child.on('error', () => {
+      clearTimeout(timer);
+      res.json({ supported: true, devices: [] });
+    });
+    child.on('close', () => {
+      clearTimeout(timer);
+      try {
+        const parsed = JSON.parse((stdout || '[]').trim());
+        const devices = Array.isArray(parsed) ? parsed.filter(Boolean).map(String) : [];
+        res.json({ supported: true, devices });
+      } catch {
+        res.json({ supported: true, devices: [] });
+      }
+    });
+  });
+
+  expressApp.post('/api/desktop/scan-hardware', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (process.platform !== 'win32') {
+      res.status(400).json({
+        error: 'PLATFORM_NOT_SUPPORTED',
+        message: 'Direct hardware scanning (WIA) is supported on Windows desktop only.',
+      });
+      return;
+    }
+    if (hardwareScanInFlight) {
+      res.status(409).json({
+        error: 'SCAN_IN_PROGRESS',
+        message: 'A scanner operation is already open.',
+      });
+      return;
+    }
+    hardwareScanInFlight = true;
+
+    const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const tempOut = path.join(app.getPath('temp'), `iSCAN-Hardware-Scan-${stamp}.jpg`);
+    const psPath = path.join(app.getPath('temp'), `iSCAN-WiaScan-${stamp}.ps1`);
+    const wiaFormatJpeg = '{B96B3CAE-0728-11D3-9D7B-0000F81EF32E}';
+
+    const psScript = [
+      '$ErrorActionPreference = "Stop"',
+      '$outPath = $env:ISCAN_SCAN_OUT_PATH',
+      'try {',
+      '  $dm = New-Object -ComObject WIA.DeviceManager',
+      '  $scannerCount = 0',
+      '  foreach ($info in $dm.DeviceInfos) {',
+      '    if ($info.Type -eq 1) { $scannerCount++ }',
+      '  }',
+      '  if ($scannerCount -eq 0) {',
+      '    Write-Output "ISCAN_STATUS:NO_DEVICE"',
+      '    exit 0',
+      '  }',
+      '  $dialog = New-Object -ComObject WIA.CommonDialog',
+      `  $alwaysSelect = ($scannerCount -gt 1)`,
+      `  # DeviceType=1 (Scanner), Intent=0 (Unspecified), Bias=131072 (MaximizeQuality), Format=JPEG`,
+      `  $img = $dialog.ShowAcquireImage(1, 0, 131072, "${wiaFormatJpeg}", $alwaysSelect, $true, $false)`,
+      '  if ($null -eq $img) {',
+      '    Write-Output "ISCAN_STATUS:CANCEL"',
+      '    exit 0',
+      '  }',
+      `  if ($img.FormatID -ne "${wiaFormatJpeg}") {`,
+      '    $proc = New-Object -ComObject WIA.ImageProcess',
+      '    $proc.Filters.Add($proc.FilterInfos("Convert").FilterID)',
+      `    $proc.Filters(1).Properties("FormatID").Value = "${wiaFormatJpeg}"`,
+      '    $proc.Filters(1).Properties("Quality").Value = 92',
+      '    $img = $proc.Apply($img)',
+      '  }',
+      '  if (Test-Path -LiteralPath $outPath) { Remove-Item -LiteralPath $outPath -Force }',
+      '  $img.SaveFile($outPath)',
+      '  Write-Output "ISCAN_STATUS:OK"',
+      '} catch {',
+      '  $msg = $_.Exception.Message -replace "[\\r\\n]+", " "',
+      '  Write-Output ("ISCAN_STATUS:ERROR:" + $msg)',
+      '}',
+    ].join('\r\n');
+
+    try {
+      fs.writeFileSync(psPath, psScript, 'utf-8');
+    } catch (err) {
+      hardwareScanInFlight = false;
+      res.status(500).json({
+        error: 'SCAN_INIT_FAILED',
+        message: err instanceof Error ? err.message : 'Failed to initialize scanner helper.',
+      });
+      return;
+    }
+
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', psPath],
+      {
+        windowsHide: true,
+        env: { ...process.env, ISCAN_SCAN_OUT_PATH: tempOut },
+      }
+    );
+
+    let stdout = '';
+    let responded = false;
+    const cleanup = () => {
+      hardwareScanInFlight = false;
+      try { if (fs.existsSync(psPath)) fs.unlinkSync(psPath); } catch {}
+      try { if (fs.existsSync(tempOut)) fs.unlinkSync(tempOut); } catch {}
+    };
+
+    const timer = setTimeout(() => {
+      if (responded) return;
+      responded = true;
+      try { child.kill(); } catch {}
+      cleanup();
+      res.status(504).json({
+        error: 'SCAN_TIMEOUT',
+        message: 'Scanner operation timed out.',
+      });
+    }, 120000);
+
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf-8');
+    });
+
+    child.on('error', (err) => {
+      if (responded) return;
+      responded = true;
+      clearTimeout(timer);
+      cleanup();
+      res.status(500).json({
+        error: 'SCAN_EXEC_FAILED',
+        message: err instanceof Error ? err.message : 'Failed to launch Windows scanner dialog.',
+      });
+    });
+
+    child.on('close', () => {
+      if (responded) return;
+      responded = true;
+      clearTimeout(timer);
+      const output = (stdout || '').trim();
+      try {
+        if (output.includes('ISCAN_STATUS:NO_DEVICE')) {
+          res.status(404).json({
+            error: 'NO_SCANNER_CONNECTED',
+            message: 'No WIA scanner detected. Check USB/Wi-Fi connection and driver installation.',
+          });
+          return;
+        }
+        if (output.includes('ISCAN_STATUS:CANCEL')) {
+          res.json({ success: false, cancelled: true });
+          return;
+        }
+        if (fs.existsSync(tempOut) && fs.statSync(tempOut).size > 100) {
+          const buf = fs.readFileSync(tempOut);
+          res.json({
+            success: true,
+            mimeType: 'image/jpeg',
+            fileName: `scanner-${Date.now()}.jpg`,
+            dataUrl: `data:image/jpeg;base64,${buf.toString('base64')}`,
+          });
+          return;
+        }
+        const errMatch = output.match(/ISCAN_STATUS:ERROR:(.+)/);
+        res.status(500).json({
+          error: 'SCAN_FAILED',
+          message: errMatch ? errMatch[1].trim() : 'Scanner returned no image.',
+        });
+      } finally {
+        cleanup();
+      }
+    });
   });
 
   expressApp.get('/api/desktop/update-status', (_req, res) => {
@@ -671,7 +873,7 @@ function createMainWindow(startUrl) {
     height: 820,
     minWidth: 380,
     minHeight: 620,
-    title: 'iSCAN | الإدريسي سكان',
+    title: 'I-Scan',
     icon: iconPath,
     autoHideMenuBar: true,
     backgroundColor: '#f8fafc',

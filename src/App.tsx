@@ -84,7 +84,7 @@ import {
   testFirestoreConnection,
   upsertUserProfile,
 } from './firebase';
-import { isCapacitorNative } from './config/apiBase';
+import { buildApiUrl, isCapacitorNative } from './config/apiBase';
 import { consumePendingAndroidAuthUrl, openExternalUrl } from './utils/nativeBridge';
 import {
   buildMobileAuthCallbackUrl,
@@ -2070,6 +2070,117 @@ export default function App() {
     [buildDefaultBatchName, flushCurrentBatchToStorage, handleAddImage, isRtl, openWorkspace, showNotice]
   );
 
+  const handleScanHardwareFromDesktop = useCallback(async () => {
+    const openScannerFileFallback = () => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'image/*,application/pdf,.pdf';
+      input.multiple = true;
+      input.onchange = async (e) => {
+        const files = (e.target as HTMLInputElement).files;
+        if (files && files.length > 0) {
+          await handleImportPhotosFromHomeOrTools(files);
+          showNotice(
+            isRtl
+              ? `تم استيراد ${files.length} صفحة من الماسح الضوئي بنجاح`
+              : `Successfully imported ${files.length} scanned page(s)`
+          );
+        }
+      };
+      input.click();
+    };
+
+    try {
+      showNotice(
+        isRtl
+          ? 'جاري فتح نافذة الماسح الضوئي (WIA)...'
+          : 'Opening Windows Scanner dialog (WIA)...'
+      );
+      const res = await fetch(buildApiUrl('/api/desktop/scan-hardware'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.status === 404 && !contentType.includes('application/json')) {
+        showNotice(
+          isRtl
+            ? 'السحب المباشر من USB يعمل في نسخة الكمبيوتر (iSCAN.exe) — يمكنك اختيار الصورة المسحوبة الآن'
+            : 'Direct USB scanner capture works in the Windows Desktop app (iSCAN.exe) — pick your scanned file instead'
+        );
+        openScannerFileFallback();
+        return;
+      }
+
+      const json = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        cancelled?: boolean;
+        error?: string;
+        message?: string;
+        dataUrl?: string;
+        mimeType?: string;
+        fileName?: string;
+      };
+
+      if (json.cancelled) {
+        showNotice(isRtl ? 'تم إلغاء المسح الضوئي' : 'Scanner capture cancelled');
+        return;
+      }
+
+      if (!res.ok) {
+        if (json.error === 'NO_SCANNER_CONNECTED') {
+          showNotice(
+            isRtl
+              ? 'لم يتم العثور على ماسح ضوئي متصل — تأكد من توصيل USB وتعريف الجهاز'
+              : 'No WIA scanner detected — check USB/Wi-Fi connection and drivers'
+          );
+          return;
+        }
+        if (json.error === 'PLATFORM_NOT_SUPPORTED') {
+          showNotice(
+            isRtl
+              ? 'السحب المباشر متاح على Windows فقط — يمكنك استيراد ملف الصورة'
+              : 'Direct WIA scanning is Windows-only — import a file instead'
+          );
+          openScannerFileFallback();
+          return;
+        }
+        throw new Error(
+          json.message ||
+            (isRtl ? 'فشل السحب من الماسح الضوئي' : 'Hardware scan failed')
+        );
+      }
+
+      if (json.success && json.dataUrl) {
+        const commaIdx = json.dataUrl.indexOf(',');
+        const rawBase64 = commaIdx >= 0 ? json.dataUrl.slice(commaIdx + 1) : json.dataUrl;
+        const binary = atob(rawBase64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const mimeType = json.mimeType || 'image/jpeg';
+        const fileName = json.fileName || `scanner-${Date.now()}.jpg`;
+        const file = new File([bytes], fileName, { type: mimeType });
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        await handleImportPhotosFromHomeOrTools(dt.files);
+        showNotice(
+          isRtl
+            ? 'تم سحب الصفحة من الماسح الضوئي بنجاح'
+            : 'Page acquired from hardware scanner successfully'
+        );
+      }
+    } catch (err: unknown) {
+      showNotice(
+        err instanceof Error
+          ? err.message
+          : isRtl
+            ? 'فشل الاتصال بالماسح الضوئي'
+            : 'Failed to connect to hardware scanner'
+      );
+    }
+  }, [handleImportPhotosFromHomeOrTools, isRtl, showNotice]);
+
   const handleConfigurePinLock = useCallback(() => {
     if (pinConfigured) {
       setPinModal({
@@ -2148,7 +2259,7 @@ export default function App() {
           setShareSheetTarget({
             blob: readyDoc.blob,
             filename: readyDoc.name,
-            title: isRtl ? 'الإدريسي سكان' : 'iSCAN',
+            title: 'I-Scan',
             driveWebLink: readyDoc.driveWebLink,
             sizeBytes: readyDoc.sizeBytes || readyDoc.blob.size,
             format: readyDoc.format,
@@ -2749,25 +2860,9 @@ export default function App() {
           openWorkspace('export');
           break;
 
-        case 'scan-device': {
-          const input = document.createElement('input');
-          input.type = 'file';
-          input.accept = 'image/*,application/pdf,.pdf';
-          input.multiple = true;
-          input.onchange = async (e) => {
-            const files = (e.target as HTMLInputElement).files;
-            if (files && files.length > 0) {
-              await handleImportPhotosFromHomeOrTools(files);
-              showNotice(
-                isRtl
-                  ? `تم استيراد ${files.length} صفحة من الماسح الضوئي (Scanner) بنجاح`
-                  : `Successfully imported ${files.length} scanned page(s)`
-              );
-            }
-          };
-          input.click();
+        case 'scan-device':
+          await handleScanHardwareFromDesktop();
           break;
-        }
 
         case 'merge-pdf':
           setPdfToolsModal('merge');
@@ -2933,7 +3028,7 @@ export default function App() {
           break;
       }
     },
-    [activePageId, handleConfigurePinLock, handleSmartEnhancePage, handleStartNewScanBatch, handleUpdatePage, isRtl, openWorkspace, showNotice]
+    [activePageId, handleConfigurePinLock, handleScanHardwareFromDesktop, handleSmartEnhancePage, handleStartNewScanBatch, handleUpdatePage, isRtl, openWorkspace, showNotice]
   );
 
   const syncPrintOverride = useCallback((items: { title: string; url: string }[]) => {
@@ -3383,7 +3478,7 @@ export default function App() {
             <BrandLogo lang={lang} variant="compact" />
           </div>
           <h1 className="text-lg font-display font-extrabold text-slate-900">
-            {isRtl ? 'تسجيل الدخول لتطبيق الإدريسي سكان' : 'Sign in for Al-Idrisi Scan App'}
+            {isRtl ? 'تسجيل الدخول لتطبيق I-Scan' : 'Sign in for I-Scan App'}
           </h1>
           <p className="text-xs text-slate-600 leading-relaxed">
             {isRtl
@@ -3414,7 +3509,7 @@ export default function App() {
               href={relayDeepLinkUrl}
               className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-sm font-bold flex items-center justify-center gap-2"
             >
-              <span>{isRtl ? 'العودة الآن إلى الإدريسي سكان' : 'Return to Al-Idrisi Scan'}</span>
+              <span>{isRtl ? 'العودة الآن إلى I-Scan' : 'Return to I-Scan'}</span>
             </a>
           ) : (
             <div className="space-y-2">
@@ -3475,7 +3570,7 @@ export default function App() {
           await handleImportPhotosFromHomeOrTools(e.dataTransfer.files);
         }
       }}
-      className="min-h-screen flex flex-col bg-[#F3F6F8] bg-[radial-gradient(ellipse_at_top,_rgba(15,118,110,0.08),_transparent_52%)] text-slate-900 relative"
+      className="min-h-[100dvh] flex flex-col bg-[#F3F6F8] bg-[radial-gradient(ellipse_at_top,_rgba(15,118,110,0.08),_transparent_52%)] text-slate-900 relative overflow-x-clip"
     >
       {isDragOver && (
         <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs border-4 border-dashed border-teal-400 flex flex-col items-center justify-center p-6 text-white pointer-events-none">
@@ -3487,15 +3582,15 @@ export default function App() {
         </div>
       )}
       {/* Top Bar: 3-Zone Contract */}
-      <header className="sticky top-0 z-30 h-13 lg:h-15 bg-white/95 backdrop-blur-xl border-b border-slate-200 shadow-[0_1px_12px_-4px_rgba(11,37,60,0.08)] px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-3 lg:gap-6 no-print">
+      <header className="sticky top-0 z-30 min-h-[54px] pt-safe py-1.5 lg:min-h-[60px] bg-white/95 backdrop-blur-xl border-b border-slate-200 shadow-[0_1px_12px_-4px_rgba(11,37,60,0.08)] px-2.5 sm:px-6 lg:px-8 flex items-center justify-between gap-1.5 sm:gap-3 lg:gap-6 no-print">
         {/* Zone 1: Back Button (in Sub-Workspaces) + Brand Wordmark */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink">
           {isSubWorkspace && (
             <button
               type="button"
               onClick={() => openWorkspace(lastMainTab)}
               aria-label={isRtl ? 'رجوع' : 'Back'}
-              className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 flex items-center justify-center transition-colors cursor-pointer"
+              className="min-h-[36px] min-w-[36px] sm:min-h-[38px] sm:min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
             >
               {isRtl ? <ArrowRight className="w-4 h-4" /> : <ArrowLeft className="w-4 h-4" />}
             </button>
@@ -3503,7 +3598,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => openWorkspace('home')}
-            className="cursor-pointer shrink-0"
+            className="cursor-pointer min-w-0 shrink"
           >
             <BrandLogo lang={lang} variant="compact" />
           </button>
@@ -3541,12 +3636,12 @@ export default function App() {
         </nav>
 
         {/* Zone 3: Install + Sync Shortcut + Language + Guide */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           {!appUpdater.isInstalled && appUpdater.isInstallable && (
             <button
               type="button"
               onClick={appUpdater.installApp}
-              className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              className="min-h-[36px] min-w-[36px] sm:min-h-[38px] px-2 sm:px-2.5 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
             >
               <Download className="w-4 h-4" />
               <span className="hidden sm:inline">{isRtl ? 'تثبيت' : 'Install'}</span>
@@ -3556,7 +3651,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => openWorkspace('sync-settings')}
-            className={`min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer max-w-[160px] ${
+            className={`min-h-[36px] min-w-[36px] sm:min-h-[38px] px-2 sm:px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer max-w-[160px] ${
               activeView === 'sync-settings'
                 ? 'bg-teal-700 text-white'
                 : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
@@ -3580,7 +3675,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
-            className="min-h-[38px] px-2 py-1.5 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            className="min-h-[36px] min-w-[36px] sm:min-h-[38px] px-1.5 sm:px-2 py-1.5 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100 flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
           >
             <Globe className="w-4 h-4 text-teal-700" />
             <span className="hidden sm:inline">{t.header.langToggle}</span>
@@ -3590,7 +3685,7 @@ export default function App() {
             type="button"
             onClick={() => setShowGuide(true)}
             aria-label={t.header.guideBtn}
-            className="min-h-[38px] min-w-[38px] px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            className="min-h-[36px] min-w-[36px] sm:min-h-[38px] sm:min-w-[38px] px-2 sm:px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
           >
             <HelpCircle className="w-4 h-4" />
             <span className="hidden md:inline">{t.header.guideBtn}</span>
@@ -3599,7 +3694,7 @@ export default function App() {
       </header>
 
       {/* Main Content Container */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-4 pb-24 lg:pb-10 no-print">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-2.5 sm:px-6 lg:px-8 pt-3 sm:pt-4 pb-[calc(5.75rem+env(safe-area-inset-bottom))] lg:pb-10 no-print">
         {/* OTA App Update Available Prompt */}
         {appUpdater.updateAvailable && !appUpdater.dismissedBanner && (
           <div className="mb-3 px-4 py-3 rounded-2xl bg-teal-900 text-white text-xs sm:text-sm flex flex-wrap items-center justify-between gap-2.5 shadow-sm">
@@ -3607,7 +3702,7 @@ export default function App() {
               <RefreshCw className="w-4 h-4 text-teal-300 shrink-0" />
               <span>
                 {isRtl
-                  ? `يتوفر إصدار جديد من الإدريسي سكان (${appUpdater.latestVersion}) — ملفاتك محفوظة بأمان`
+                  ? `يتوفر إصدار جديد من I-Scan (${appUpdater.latestVersion}) — ملفاتك محفوظة بأمان`
                   : `A new update (${appUpdater.latestVersion}) is ready — your local files stay preserved`}
               </span>
             </div>
@@ -3781,6 +3876,7 @@ export default function App() {
             }}
             onImportPhotos={handleImportPhotosFromHomeOrTools}
             onLoadSampleDoc={handleLoadSampleDoc}
+            onScanHardware={handleScanHardwareFromDesktop}
           />
         )}
 
@@ -4193,13 +4289,13 @@ export default function App() {
 
       {/* Floating Camera FAB on Home & Files (Mobile Thumb Ergonomics) */}
       {(activeView === 'home' || activeView === 'files') && (
-        <div className="fixed bottom-20 end-5 z-40 lg:hidden pointer-events-auto no-print">
+        <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] end-3.5 sm:end-5 z-40 lg:hidden pointer-events-auto no-print">
           <span className="absolute inset-0 rounded-full bg-teal-400 animate-pulse-ring pointer-events-none" />
           <button
             type="button"
             onClick={() => handleStartNewScanBatch('single')}
             aria-label={isRtl ? 'التقاط بالكاميرا' : 'Open Camera Scanner'}
-            className="relative w-14 h-14 rounded-full bg-gradient-to-br from-teal-500 via-teal-600 to-teal-800 hover:brightness-115 active:scale-90 text-white shadow-xl shadow-teal-950/35 ring-2 ring-white/90 flex items-center justify-center transition-all duration-300 cursor-pointer group hover:scale-105"
+            className="relative w-13 h-13 sm:w-14 sm:h-14 rounded-full bg-gradient-to-br from-teal-500 via-teal-600 to-teal-800 hover:brightness-115 active:scale-90 text-white shadow-xl shadow-teal-950/35 ring-2 ring-white/90 flex items-center justify-center transition-all duration-300 cursor-pointer group hover:scale-105"
           >
             <Camera className="w-6 h-6 transition-transform duration-300 group-hover:scale-115 group-hover:rotate-[-8deg] group-active:scale-95" />
           </button>
@@ -4208,7 +4304,7 @@ export default function App() {
 
       {/* Mobile Bottom Tab Navigation (4 Primary Tabs: Home, Files, Tools, Me) */}
       <nav className="fixed bottom-0 inset-x-0 z-40 lg:hidden bg-white/95 backdrop-blur-xl border-t border-slate-200 shadow-[0_-4px_20px_-6px_rgba(11,37,60,0.08)] pb-safe no-print">
-        <div className="grid grid-cols-4 h-15 items-center px-2 gap-1">
+        <div className="grid grid-cols-4 min-h-[58px] py-1 items-center px-1.5 sm:px-2 gap-1">
           {mainNavItems.map((item) => {
             const Icon = item.icon;
             const active = currentHighlightedTab === item.id;

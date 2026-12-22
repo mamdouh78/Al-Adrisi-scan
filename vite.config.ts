@@ -7,7 +7,7 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
-  let pkgVersion = '1.7.20';
+  let pkgVersion = '1.7.21';
   try {
     const pkg = JSON.parse(
       fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf-8')
@@ -44,8 +44,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'الإدريسي سكان | Al-Idrisi Scan',
-          short_name: 'إدريسي سكان',
+          name: 'I-Scan',
+          short_name: 'I-Scan',
           description:
             'ماسح ضوئي ذكي للمستندات والبطاقات الشخصية مع إزالة الظلال وتنسيق A4 بحجم طبيعي وتصدير PDF و Word',
           theme_color: '#0f766e',

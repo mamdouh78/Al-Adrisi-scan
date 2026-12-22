@@ -13,6 +13,7 @@ import {
 import { CardA4Config, CardLayoutPreset, Language, ScannedPage } from '../types';
 import { TranslationSchema } from '../i18n/translations';
 import { A4_HEIGHT_MM, A4_WIDTH_MM } from '../utils/exportUtils';
+import { loadImage } from '../utils/imageProcessing';
 
 interface CardA4ViewProps {
   lang: Language;
@@ -113,6 +114,40 @@ export const CardA4View: React.FC<CardA4ViewProps> = ({
     });
     await onUploadCardSide(side, dataUrl);
     e.target.value = '';
+  };
+
+  const handleExportSingleCardImage = async () => {
+    if (!frontPage && !backPage) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = 1240;
+    canvas.height = 1754;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const pxPerMm = canvas.width / A4_WIDTH_MM;
+    const scale = config.scalePercent / 100;
+    const w = config.cardWidthMm * scale * pxPerMm;
+    const h = config.cardHeightMm * scale * pxPerMm;
+
+    if (frontPage?.processedDataUrl) {
+      const imgFront = await loadImage(frontPage.processedDataUrl);
+      const fx = config.frontPos.xMm * pxPerMm;
+      const fy = config.frontPos.yMm * pxPerMm;
+      ctx.drawImage(imgFront, fx, fy, w, h);
+    }
+    if (backPage?.processedDataUrl) {
+      const imgBack = await loadImage(backPage.processedDataUrl);
+      const bx = config.backPos.xMm * pxPerMm;
+      const by = config.backPos.yMm * pxPerMm;
+      ctx.drawImage(imgBack, bx, by, w, h);
+    }
+
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
+    const link = document.createElement('a');
+    link.href = dataUrl;
+    link.download = `iscan-id-card-combined-${Date.now()}.jpg`;
+    link.click();
   };
 
   const clientToMm = (clientX: number, clientY: number) => {
@@ -511,7 +546,7 @@ export const CardA4View: React.FC<CardA4ViewProps> = ({
           <button
             type="button"
             onClick={onExportCardPdf}
-            className="min-h-[48px] px-4 py-3 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+            className="min-h-[48px] px-4 py-3 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             <FileDown className="w-4 h-4" />
             <span>{t.exportCardPdf}</span>
@@ -519,10 +554,18 @@ export const CardA4View: React.FC<CardA4ViewProps> = ({
           <button
             type="button"
             onClick={onPrintCardA4}
-            className="min-h-[48px] px-4 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+            className="min-h-[48px] px-4 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             <Printer className="w-4 h-4" />
             <span>{t.printCardA4}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportSingleCardImage}
+            className="sm:col-span-2 min-h-[48px] px-4 py-3 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            <FileDown className="w-4 h-4" />
+            <span>{lang === 'ar' ? 'تصدير الوجهين في صورة واحدة (JPG)' : 'Export Both Sides as 1 Image'}</span>
           </button>
         </div>
       </div>

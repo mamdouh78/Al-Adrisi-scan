@@ -96,7 +96,7 @@ export async function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-export function nativePrintHtml(htmlContent: string, jobName = 'Al-Idrisi Scan'): boolean {
+export function nativePrintHtml(htmlContent: string, jobName = 'I-Scan'): boolean {
   const bridge = getAndroidBridge();
   if (!bridge || typeof bridge.printHtmlDocument !== 'function') {
     return false;
@@ -111,7 +111,7 @@ export function nativePrintHtml(htmlContent: string, jobName = 'Al-Idrisi Scan')
 export async function nativeShareBlob(
   blob: Blob,
   filename: string,
-  title = 'الإدريسي سكان'
+  title = 'I-Scan'
 ): Promise<boolean> {
   const bridge = getAndroidBridge();
   if (!bridge || typeof bridge.shareBase64File !== 'function') {
@@ -129,7 +129,7 @@ export async function nativeShareBlob(
 export async function nativeShareBlobToApp(
   blob: Blob,
   filename: string,
-  title = 'الإدريسي سكان',
+  title = 'I-Scan',
   targetApp: 'whatsapp' | 'telegram' | 'messenger' | 'email' | 'system' = 'system',
   extraText = ''
 ): Promise<boolean> {
