@@ -117,6 +117,72 @@ export async function renderCardA4Canvas(
   return canvas;
 }
 
+/**
+ * Resolves the front and back ID card pages for a batch/page list.
+ * Checks explicit cardConfig IDs first, then falls back to page.cardRole tags
+ * so front and back never get separated onto different pages when printing, sharing, or exporting.
+ */
+export function resolveCardPairPages(
+  pages: ScannedPage[],
+  cardConfig?: CardA4Config | null
+): {
+  frontPage: ScannedPage | null;
+  backPage: ScannedPage | null;
+  hasCardImages: boolean;
+  hasCardPair: boolean;
+  effectiveConfig: CardA4Config;
+} {
+  const explicitFront = cardConfig?.frontPageId
+    ? pages.find((p) => p.id === cardConfig.frontPageId) ?? null
+    : null;
+  const explicitBack = cardConfig?.backPageId
+    ? pages.find((p) => p.id === cardConfig.backPageId) ?? null
+    : null;
+
+  const frontPage = explicitFront ?? pages.find((p) => p.cardRole === 'front') ?? null;
+  const backCandidate = explicitBack ?? pages.find((p) => p.cardRole === 'back') ?? null;
+  const backPage = backCandidate && backCandidate.id !== frontPage?.id ? backCandidate : null;
+
+  const cardWidthMm = cardConfig?.cardWidthMm ?? 85.6;
+  const cardHeightMm = cardConfig?.cardHeightMm ?? 54.0;
+  const scalePercent = cardConfig?.scalePercent ?? 100;
+  const layout = cardConfig?.layout ?? 'vertical';
+  const w = cardWidthMm * (scalePercent / 100);
+  const h = cardHeightMm * (scalePercent / 100);
+  const defaultGap = layout === 'horizontal' ? 12 : 18;
+  const defaultFrontPos =
+    layout === 'horizontal'
+      ? { xMm: Math.max(8, (A4_WIDTH_MM - (w * 2 + defaultGap)) / 2), yMm: (A4_HEIGHT_MM - h) / 2 }
+      : {
+          xMm: (A4_WIDTH_MM - w) / 2,
+          yMm: Math.max(15, (A4_HEIGHT_MM - (h * 2 + defaultGap)) / 2 - 20),
+        };
+  const defaultBackPos =
+    layout === 'horizontal'
+      ? { xMm: defaultFrontPos.xMm + w + defaultGap, yMm: defaultFrontPos.yMm }
+      : { xMm: defaultFrontPos.xMm, yMm: defaultFrontPos.yMm + h + defaultGap };
+
+  const effectiveConfig: CardA4Config = {
+    frontPageId: frontPage?.id ?? null,
+    backPageId: backPage?.id ?? null,
+    layout,
+    cardWidthMm,
+    cardHeightMm,
+    scalePercent,
+    showCutGuides: cardConfig?.showCutGuides ?? true,
+    frontPos: cardConfig?.frontPos ?? defaultFrontPos,
+    backPos: cardConfig?.backPos ?? defaultBackPos,
+  };
+
+  return {
+    frontPage,
+    backPage,
+    hasCardImages: Boolean(frontPage || backPage),
+    hasCardPair: Boolean(frontPage && backPage),
+    effectiveConfig,
+  };
+}
+
 async function compressDataUrl(
   src: string,
   maxPx: number,
@@ -210,12 +276,11 @@ export async function generatePdfBlob(
   const settings = COMPRESSION_SETTINGS[compression];
 
   if (source === 'card-a4') {
-    const frontPage = pages.find((p) => p.id === cardConfig.frontPageId) ?? null;
-    const backPage = pages.find((p) => p.id === cardConfig.backPageId) ?? null;
+    const { frontPage, backPage, effectiveConfig } = resolveCardPairPages(pages, cardConfig);
 
     // Render high-res reference sheet for future recompression & baseline calculation
     const printCanvas = await renderCardA4Canvas(
-      cardConfig,
+      effectiveConfig,
       frontPage?.processedDataUrl ?? null,
       backPage?.processedDataUrl ?? null,
       COMPRESSION_SETTINGS.print.dpi
@@ -228,7 +293,7 @@ export async function generatePdfBlob(
       compression === 'print'
         ? printCanvas
         : await renderCardA4Canvas(
-            cardConfig,
+            effectiveConfig,
             frontPage?.processedDataUrl ?? null,
             backPage?.processedDataUrl ?? null,
             settings.dpi

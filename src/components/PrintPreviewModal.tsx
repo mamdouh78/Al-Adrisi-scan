@@ -121,11 +121,22 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     setSandboxNotice(null);
 
     try {
-      const targetImages = isCardA4 && cardSheetPreviewUrl
-        ? [{ title, url: cardSheetPreviewUrl }]
-        : selectedPages.map((p) => ({ title: p.title, url: p.url }));
-
-      if (!isCardA4) {
+      let targetImages: { title: string; url: string }[];
+      if (isCardA4 && cardConfig) {
+        const sheetCanvas = await renderCardA4Canvas(
+          cardConfig,
+          cardFrontUrl ?? null,
+          cardBackUrl ?? null,
+          280
+        );
+        const sheetUrl = sheetCanvas.toDataURL('image/jpeg', 0.94);
+        targetImages = [{ title, url: sheetUrl }];
+        onSyncPrintOverride(targetImages);
+      } else if (isCardA4 && cardSheetPreviewUrl) {
+        targetImages = [{ title, url: cardSheetPreviewUrl }];
+        onSyncPrintOverride(targetImages);
+      } else {
+        targetImages = selectedPages.map((p) => ({ title: p.title, url: p.url }));
         onSyncPrintOverride(targetImages);
       }
 

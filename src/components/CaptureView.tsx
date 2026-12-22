@@ -21,6 +21,7 @@ import {
   Trash2,
   X,
   Zap,
+  ZapOff,
 } from 'lucide-react';
 import { CaptureMode, EnhancementSettings, Language, QuadCorners, ScannedPage } from '../types';
 import { TranslationSchema } from '../i18n/translations';
@@ -28,6 +29,64 @@ import { loadImage } from '../utils/imageProcessing';
 import { generateSampleDocument, generateSampleIdCard } from '../utils/sampleGenerator';
 import { decodeQrFromImage, decodeQrFromVideo } from '../utils/qrDecode';
 import { isPdfFile, renderPdfToImages } from '../utils/pdfImport';
+import { isNativeTorchAvailable, nativeSetTorchMode } from '../utils/nativeBridge';
+
+type FlashMode = 'auto' | 'on' | 'off';
+
+interface ImageCaptureLike {
+  takePhoto: (settings?: { fillLightMode?: 'auto' | 'flash' | 'off' }) => Promise<Blob>;
+}
+
+const FLASH_MODE_STORAGE_KEY = 'iscan_camera_flash_mode';
+
+function readInitialFlashMode(): FlashMode {
+  try {
+    const saved = localStorage.getItem(FLASH_MODE_STORAGE_KEY);
+    if (saved === 'auto' || saved === 'on' || saved === 'off') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'auto';
+}
+
+function measureVideoBrightness(video: HTMLVideoElement): number {
+  try {
+    const c = document.createElement('canvas');
+    c.width = 32;
+    c.height = 24;
+    const ctx = c.getContext('2d');
+    if (!ctx) return 140;
+    ctx.drawImage(video, 0, 0, 32, 24);
+    const data = ctx.getImageData(0, 0, 32, 24).data;
+    let sum = 0;
+    const count = 32 * 24;
+    for (let i = 0; i < data.length; i += 4) {
+      sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    }
+    return sum / count;
+  } catch {
+    return 140;
+  }
+}
+
+async function blobToJpegDataUrl(blob: Blob, quality: number, maxDim = 2400): Promise<string> {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await loadImage(url);
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const w = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+    const h = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable');
+    ctx.drawImage(img, 0, 0, w, h);
+    return canvas.toDataURL('image/jpeg', quality);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
 
 interface CaptureViewProps {
   lang: Language;
@@ -66,6 +125,7 @@ interface CaptureViewProps {
   ) => void;
   onNavigateBatchReview: (pageId?: string, preferCard?: boolean) => void;
   onNavigateCardA4: () => void;
+  onSelectIdPreset?: (widthMm: number, heightMm: number) => void;
   onNavigateOcr: (mode: 'word' | 'excel') => void;
   onOpenTools: () => void;
   onCloseCamera: () => void;
@@ -107,6 +167,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
   onNavigateEdit,
   onNavigateBatchReview,
   onNavigateCardA4,
+  onSelectIdPreset,
   onNavigateOcr,
   onOpenTools,
   onCloseCamera,
@@ -125,13 +186,23 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
   const [activeDeviceIndex, setActiveDeviceIndex] = useState<number>(0);
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
+  const [flashMode, setFlashMode] = useState<FlashMode>(() => readInitialFlashMode());
+  const [showFlashMenu, setShowFlashMenu] = useState(false);
+  const flashModeRef = useRef<FlashMode>(flashMode);
+  flashModeRef.current = flashMode;
+  const torchOnRef = useRef(false);
+  torchOnRef.current = torchOn;
   const [hdEnabled, setHdEnabled] = useState(true);
   const [showAlignGrid, setShowAlignGrid] = useState(true);
   const [idSideStep, setIdSideStep] = useState<'front' | 'back'>('front');
+  const [idCardPreset, setIdCardPreset] = useState<'general' | 'id' | 'passport'>('id');
+  const [idCardIntroDismissed, setIdCardIntroDismissed] = useState(false);
+  const [lastCapturedFrontUrl, setLastCapturedFrontUrl] = useState<string | null>(null);
   const [subShootStyle, setSubShootStyle] = useState<'single' | 'batch'>('single');
   const [showSamples, setShowSamples] = useState(false);
   const [showBatchSheet, setShowBatchSheet] = useState(false);
   const [flashEffect, setFlashEffect] = useState(false);
+  const [screenFillFlash, setScreenFillFlash] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
@@ -147,12 +218,62 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
   const [qrResult, setQrResult] = useState<{ rawValue: string; format: string } | null>(null);
   const [qrCopied, setQrCopied] = useState(false);
 
+  const applyHardwareTorch = useCallback(async (desired: boolean): Promise<boolean> => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    // 1. Standard Chromium / Android WebView advanced constraint
+    if (track && typeof track.applyConstraints === 'function') {
+      try {
+        await track.applyConstraints({
+          advanced: [{ torch: desired } as MediaTrackConstraintSet],
+        });
+        setTorchOn(desired);
+        torchOnRef.current = desired;
+        if (desired) setTorchSupported(true);
+        return true;
+      } catch {
+        // 2. Direct constraint fallback for older WebViews
+        try {
+          await track.applyConstraints({ torch: desired } as unknown as MediaTrackConstraints);
+          setTorchOn(desired);
+          torchOnRef.current = desired;
+          if (desired) setTorchSupported(true);
+          return true;
+        } catch {
+          // continue to Android native bridge fallback
+        }
+      }
+    }
+
+    // 3. Android Native Camera2 CameraManager torch bridge
+    const nativeResult = nativeSetTorchMode(desired);
+    if (nativeResult === 'ok') {
+      setTorchOn(desired);
+      torchOnRef.current = desired;
+      if (desired) setTorchSupported(true);
+      return true;
+    }
+
+    if (!desired) {
+      setTorchOn(false);
+      torchOnRef.current = false;
+    }
+    return false;
+  }, []);
+
   const stopStream = useCallback(() => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (torchOnRef.current && track && typeof track.applyConstraints === 'function') {
+      void track
+        .applyConstraints({ advanced: [{ torch: false } as MediaTrackConstraintSet] })
+        .catch(() => {});
+    }
+    nativeSetTorchMode(false);
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
     setTorchOn(false);
+    torchOnRef.current = false;
     setTorchSupported(false);
   }, []);
 
@@ -189,22 +310,44 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
           await videoRef.current.play().catch(() => {});
         }
 
-        const track = stream.getVideoTracks()[0];
-        if (track && typeof track.getCapabilities === 'function') {
-          const caps = track.getCapabilities() as MediaTrackCapabilities & { torch?: boolean };
-          setTorchSupported(Boolean(caps?.torch));
-        }
+        const detectTorch = () => {
+          const activeTrack = streamRef.current?.getVideoTracks()[0];
+          let supported = false;
+          if (activeTrack && typeof activeTrack.getCapabilities === 'function') {
+            try {
+              const caps = activeTrack.getCapabilities() as MediaTrackCapabilities & {
+                torch?: boolean;
+              };
+              supported = Boolean(caps?.torch);
+            } catch {
+              supported = false;
+            }
+          }
+          if (!supported && preferredFacing === 'environment' && isNativeTorchAvailable()) {
+            supported = true;
+          }
+          setTorchSupported(supported);
+        };
+
+        detectTorch();
+        // Android WebView often populates torch capabilities shortly after playback starts
+        window.setTimeout(detectTorch, 380);
 
         const allDevices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
         const videoInputs = allDevices.filter((d) => d.kind === 'videoinput');
         setDevices(videoInputs);
 
         setCameraStatus('ready');
+        if (flashModeRef.current === 'on' && preferredFacing === 'environment') {
+          window.setTimeout(() => {
+            void applyHardwareTorch(true);
+          }, 220);
+        }
       } catch {
         setCameraStatus('error');
       }
     },
-    [stopStream]
+    [applyHardwareTorch, stopStream]
   );
 
   useEffect(() => {
@@ -248,17 +391,54 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
     }
   };
 
-  const handleToggleTorch = async () => {
-    const track = streamRef.current?.getVideoTracks()[0];
-    if (!track) return;
-    const next = !torchOn;
+  const handleSelectFlashMode = async (nextMode: FlashMode) => {
+    setFlashMode(nextMode);
+    setShowFlashMenu(false);
     try {
-      await track.applyConstraints({
-        advanced: [{ torch: next } as MediaTrackConstraintSet],
-      });
-      setTorchOn(next);
+      localStorage.setItem(FLASH_MODE_STORAGE_KEY, nextMode);
     } catch {
-      setTorchSupported(false);
+      // ignore storage errors
+    }
+
+    if (nextMode === 'on') {
+      if (facingMode === 'user') {
+        await applyHardwareTorch(false);
+        showToast(
+          isRtl
+            ? 'سيتم استخدام إضاءة الشاشة عند التقاط الصورة بالكاميرا الأمامية'
+            : 'Screen flash will illuminate the shot on the front camera'
+        );
+        return;
+      }
+      const ok = await applyHardwareTorch(true);
+      showToast(
+        ok
+          ? isRtl
+            ? 'تم تشغيل الفلاش المستمر'
+            : 'Flash torch turned ON'
+          : isRtl
+            ? 'سيتم محاولة تشغيل الفلاش تلقائياً عند لحظة التصوير'
+            : 'Hardware flash will trigger on shutter capture'
+      );
+    } else {
+      await applyHardwareTorch(false);
+      showToast(
+        nextMode === 'auto'
+          ? isRtl
+            ? 'وضع الفلاش: تلقائي عند الإضاءة الضعيفة'
+            : 'Flash mode: Auto in low light'
+          : isRtl
+            ? 'تم إيقاف الفلاش'
+            : 'Flash turned OFF'
+      );
+    }
+  };
+
+  const handleToggleTorch = async () => {
+    if (torchOn) {
+      await handleSelectFlashMode('off');
+    } else {
+      await handleSelectFlashMode('on');
     }
   };
 
@@ -268,18 +448,30 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
   };
 
   const routeAfterAdding = useCallback(
-    (addedId: string, countAdded = 1, fromUpload = false) => {
+    (addedId: string, countAdded = 1, fromUpload = false, addedPreviewUrl?: string) => {
       if (captureMode === 'id-card') {
-        if (countAdded >= 2 || fromUpload) {
-          onNavigateBatchReview(addedId, true);
+        setIdCardIntroDismissed(true);
+        if (countAdded >= 2) {
+          setIdSideStep('front');
+          setLastCapturedFrontUrl(null);
+          onNavigateCardA4();
+        } else if (idSideStep === 'front') {
+          if (addedPreviewUrl) setLastCapturedFrontUrl(addedPreviewUrl);
+          showToast(
+            isRtl
+              ? 'تم حفظ وجه البطاقة — صوّر ظهر البطاقة الآن ليُدمجا في ورقة A4 واحدة'
+              : 'Front saved — now capture the back to combine on 1 A4 sheet'
+          );
+          setIdSideStep('back');
         } else {
-          showToast(t.capturedToast);
-          if (idSideStep === 'front') {
-            setIdSideStep('back');
-          } else {
-            setIdSideStep('front');
-            onNavigateBatchReview(addedId, true);
-          }
+          showToast(
+            isRtl
+              ? 'تم دمج وجه وظهر البطاقة في ورقة A4 واحدة'
+              : 'Both sides combined on a single A4 sheet'
+          );
+          setIdSideStep('front');
+          setLastCapturedFrontUrl(null);
+          onNavigateCardA4();
         }
         return;
       }
@@ -316,7 +508,17 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
           break;
       }
     },
-    [captureMode, idSideStep, onNavigateBatchReview, onNavigateEdit, onNavigateOcr, subShootStyle, t.capturedToast]
+    [
+      captureMode,
+      idSideStep,
+      isRtl,
+      onNavigateBatchReview,
+      onNavigateCardA4,
+      onNavigateEdit,
+      onNavigateOcr,
+      subShootStyle,
+      t.capturedToast,
+    ]
   );
 
   const buildEnhancementsForMode = (): Partial<EnhancementSettings> | undefined => {
@@ -335,21 +537,70 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
     const video = videoRef.current;
     if (!video || cameraStatus !== 'ready' || busy) return;
 
-    const w = video.videoWidth || 1280;
-    const h = video.videoHeight || 720;
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.drawImage(video, 0, 0, w, h);
-    const dataUrl = canvas.toDataURL('image/jpeg', hdEnabled ? 0.94 : 0.86);
-
-    setFlashEffect(true);
-    setTimeout(() => setFlashEffect(false), 160);
+    setShowFlashMenu(false);
+    const track = streamRef.current?.getVideoTracks()[0] ?? null;
+    const quality = hdEnabled ? 0.94 : 0.86;
+    const avgLuma = flashMode === 'auto' ? measureVideoBrightness(video) : 140;
+    const needsFlash = flashMode === 'on' || (flashMode === 'auto' && avgLuma < 88);
 
     setBusy(true);
+    let dataUrl: string | null = null;
+    let pulsedTorch = false;
+
+    try {
+      if (needsFlash && facingMode === 'environment' && track) {
+        // 1. Prefer real Camera2 shutter flash via ImageCapture API when supported
+        const ImageCaptureCtor = (
+          window as unknown as { ImageCapture?: new (t: MediaStreamTrack) => ImageCaptureLike }
+        ).ImageCapture;
+        if (ImageCaptureCtor) {
+          try {
+            const ic = new ImageCaptureCtor(track);
+            const photoBlob = await ic.takePhoto({
+              fillLightMode: flashMode === 'on' ? 'flash' : 'auto',
+            });
+            dataUrl = await blobToJpegDataUrl(photoBlob, quality, hdEnabled ? 2400 : 1600);
+          } catch {
+            dataUrl = null;
+          }
+        }
+
+        // 2. Fallback: temporarily turn hardware torch ON and wait for auto-exposure to settle
+        if (!dataUrl && !torchOnRef.current) {
+          pulsedTorch = await applyHardwareTorch(true);
+          if (pulsedTorch) {
+            await new Promise((r) => setTimeout(r, 300));
+          }
+        }
+      }
+
+      // 3. Soft white screen-fill flash fallback when no hardware LED could fire
+      if (!dataUrl && needsFlash && !torchOnRef.current && !pulsedTorch) {
+        setScreenFillFlash(true);
+        await new Promise((r) => setTimeout(r, 180));
+      }
+
+      if (!dataUrl) {
+        const w = video.videoWidth || 1280;
+        const h = video.videoHeight || 720;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(video, 0, 0, w, h);
+        dataUrl = canvas.toDataURL('image/jpeg', quality);
+      }
+
+      setFlashEffect(true);
+      setTimeout(() => setFlashEffect(false), 160);
+    } finally {
+      setScreenFillFlash(false);
+      if (pulsedTorch) {
+        await applyHardwareTorch(false);
+      }
+    }
+
     const wasRetake = Boolean(retakeTargetPage);
     try {
       const role = captureMode === 'id-card' ? idSideStep : 'none';
@@ -363,7 +614,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
       if (wasRetake) {
         onRetakeCompleted?.();
       } else {
-        routeAfterAdding(added.id, 1);
+        routeAfterAdding(added.id, 1, false, added.processedDataUrl);
       }
     } finally {
       setBusy(false);
@@ -467,6 +718,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
     const effectiveFiles = wasRetake ? [files[0]] : Array.from(files);
     setUploadProgress({ done: 0, total: effectiveFiles.length });
     let firstAddedId: string | null = null;
+    let lastAddedPreviewUrl: string | undefined;
     let totalAddedCount = 0;
     try {
       for (let i = 0; i < effectiveFiles.length; i++) {
@@ -485,6 +737,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
               replacePageId: wasRetake ? retakeTargetPage?.id : undefined,
             });
             if (!firstAddedId) firstAddedId = added.id;
+            lastAddedPreviewUrl = added.processedDataUrl;
             totalAddedCount += 1;
           }
         } else {
@@ -510,6 +763,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
             replacePageId: wasRetake ? retakeTargetPage?.id : undefined,
           });
           if (!firstAddedId) firstAddedId = added.id;
+          lastAddedPreviewUrl = added.processedDataUrl;
           totalAddedCount += 1;
         }
         setUploadProgress({ done: i + 1, total: effectiveFiles.length });
@@ -519,7 +773,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
         if (wasRetake) {
           onRetakeCompleted?.();
         } else {
-          routeAfterAdding(firstAddedId, Math.max(1, totalAddedCount), true);
+          routeAfterAdding(firstAddedId, Math.max(1, totalAddedCount), true, lastAddedPreviewUrl);
         }
       }
     } finally {
@@ -563,7 +817,20 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
               : 'ID Card Back',
       });
       setShowSamples(false);
-      onNavigateEdit(added.id, 'clean');
+      setIdCardIntroDismissed(true);
+      if (side === 'front') {
+        setLastCapturedFrontUrl(added.processedDataUrl);
+        setIdSideStep('back');
+        showToast(
+          isRtl
+            ? 'تم إضافة وجه البطاقة — التقط أو اختر الظهر الآن'
+            : 'Front added — capture or select back side now'
+        );
+      } else {
+        setIdSideStep('front');
+        setLastCapturedFrontUrl(null);
+        onNavigateCardA4();
+      }
     } finally {
       setBusy(false);
     }
@@ -634,21 +901,96 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
               <RefreshCw className="w-5 h-5" />
             </button>
 
-            <button
-              type="button"
-              onClick={handleToggleTorch}
-              disabled={!torchSupported}
-              aria-label={torchOn ? t.flashOn : t.flashOff}
-              className={`min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
-                torchOn
-                  ? 'bg-amber-400 text-slate-950'
-                  : torchSupported
-                    ? 'hover:bg-white/10 text-white'
-                    : 'text-slate-600'
-              }`}
-            >
-              <Zap className="w-5 h-5" />
-            </button>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowFlashMenu((open) => !open)}
+                aria-label={
+                  flashMode === 'auto'
+                    ? isRtl
+                      ? 'الفلاش تلقائي'
+                      : 'Flash Auto'
+                    : flashMode === 'on'
+                      ? t.flashOn
+                      : t.flashOff
+                }
+                aria-expanded={showFlashMenu}
+                className={`relative min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                  flashMode === 'on'
+                    ? 'bg-amber-400 text-slate-950 shadow-sm'
+                    : flashMode === 'auto'
+                      ? 'bg-white/10 hover:bg-white/20 text-white'
+                      : 'hover:bg-white/10 text-slate-300'
+                }`}
+              >
+                {flashMode === 'off' ? (
+                  <ZapOff className="w-5 h-5" />
+                ) : (
+                  <Zap
+                    className={`w-5 h-5 ${flashMode === 'on' ? 'fill-slate-950' : 'fill-white/20'}`}
+                  />
+                )}
+                {flashMode === 'auto' && (
+                  <span className="absolute bottom-1 end-1 text-[9px] font-black leading-none text-teal-300">
+                    A
+                  </span>
+                )}
+              </button>
+
+              {showFlashMenu && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={() => setShowFlashMenu(false)}
+                    aria-hidden="true"
+                  />
+                  <div
+                    dir={isRtl ? 'rtl' : 'ltr'}
+                    className="absolute top-12 start-0 z-40 flex items-center gap-1 bg-slate-900/95 border border-white/15 backdrop-blur-md rounded-2xl p-1.5 shadow-2xl whitespace-nowrap"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void handleSelectFlashMode('auto')}
+                      className={`min-h-[38px] px-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        flashMode === 'auto'
+                          ? 'bg-teal-500 text-slate-950'
+                          : 'text-white hover:bg-white/10'
+                      }`}
+                    >
+                      <span className="relative inline-flex">
+                        <Zap className="w-4 h-4" />
+                        <span className="text-[8px] font-black -ms-0.5 mt-1.5">A</span>
+                      </span>
+                      <span>{isRtl ? 'تلقائي' : 'Auto'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSelectFlashMode('on')}
+                      className={`min-h-[38px] px-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        flashMode === 'on'
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'text-white hover:bg-white/10'
+                      }`}
+                    >
+                      <Zap className="w-4 h-4 fill-current" />
+                      <span>{isRtl ? 'تشغيل' : 'On'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSelectFlashMode('off')}
+                      className={`min-h-[38px] px-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        flashMode === 'off'
+                          ? 'bg-white text-slate-950'
+                          : 'text-slate-200 hover:bg-white/10'
+                      }`}
+                    >
+                      <ZapOff className="w-4 h-4" />
+                      <span>{isRtl ? 'إيقاف' : 'Off'}</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
 
             <button
               type="button"
@@ -724,6 +1066,10 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
             className={`w-full h-full object-cover ${cameraStatus === 'ready' ? 'opacity-100' : 'opacity-0'}`}
           />
 
+          {screenFillFlash && (
+            <div className="fixed inset-0 bg-white pointer-events-none z-50" />
+          )}
+
           {flashEffect && <div className="absolute inset-0 bg-white/80 pointer-events-none z-20" />}
 
           {/* Retake Mode Banner */}
@@ -770,14 +1116,26 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                     <div className="absolute bottom-0 right-0 w-9 h-9 border-b-4 border-r-4 border-white" />
                     <div className="absolute inset-x-2 top-1/2 h-0.5 bg-gradient-to-r from-transparent via-teal-400 to-transparent shadow-[0_0_12px_#2dd4bf]" />
                   </div>
-                  {torchSupported && (
+                  {(torchSupported || facingMode === 'environment') && (
                     <button
                       type="button"
                       onClick={handleToggleTorch}
-                      className="pointer-events-auto min-h-[40px] px-4 py-1.5 rounded-2xl bg-white/20 hover:bg-white/30 backdrop-blur-md text-white text-xs font-semibold flex items-center gap-1.5"
+                      className={`pointer-events-auto min-h-[40px] px-4 py-1.5 rounded-2xl backdrop-blur-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                        torchOn
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-white/20 hover:bg-white/30 text-white'
+                      }`}
                     >
                       <Flashlight className="w-4 h-4" />
-                      <span>{isRtl ? 'إشعال الضوء' : 'Turn On Torch'}</span>
+                      <span>
+                        {torchOn
+                          ? isRtl
+                            ? 'إطفاء الضوء'
+                            : 'Turn Off Torch'
+                          : isRtl
+                            ? 'إشعال الضوء'
+                            : 'Turn On Torch'}
+                      </span>
                     </button>
                   )}
                 </div>
@@ -788,6 +1146,28 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       {idSideStep === 'front' ? t.idStepFront : t.idStepBack}
                     </span>
                   </div>
+                  {idSideStep === 'back' &&
+                    (lastCapturedFrontUrl ||
+                      pages.find((p) => p.cardRole === 'front')?.processedDataUrl) && (
+                      <div className="absolute -bottom-16 inset-x-0 flex justify-center">
+                        <div className="flex items-center gap-2 bg-slate-950/90 border border-teal-400/50 rounded-xl px-2.5 py-1.5 shadow-lg">
+                          <img
+                            src={
+                              lastCapturedFrontUrl ||
+                              pages.find((p) => p.cardRole === 'front')?.processedDataUrl ||
+                              ''
+                            }
+                            alt="Front"
+                            className="w-10 h-6.5 object-cover rounded border border-white/40 bg-white"
+                          />
+                          <span className="text-[11px] font-bold text-teal-300">
+                            {isRtl
+                              ? 'الوجه ✓ · سيُدمج مع الظهر في ورقة A4 واحدة'
+                              : 'Front ✓ · merging onto 1 A4 sheet'}
+                          </span>
+                        </div>
+                      </div>
+                    )}
                   {showAlignGrid && (
                     <div className="absolute inset-0 pointer-events-none">
                       <div className="absolute inset-y-0 left-1/3 w-px bg-white/20" />
@@ -848,8 +1228,115 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
             </div>
           )}
 
+          {/* CamScanner-style ID Card A4 Setup Overlay (Front + Back on 1 A4 Sheet) */}
+          {captureMode === 'id-card' &&
+            !idCardIntroDismissed &&
+            !retakeTargetPage &&
+            !busy &&
+            !showSamples && (
+              <div className="absolute inset-0 z-20 bg-black/92 backdrop-blur-sm flex flex-col items-center justify-center px-5 py-4 gap-4 overflow-y-auto">
+                {/* A4 Example Card showing Front & Back stacked together on ONE sheet */}
+                <div className="relative w-full max-w-[260px] sm:max-w-[290px] aspect-[4/4.3] rounded-2xl bg-slate-50 shadow-2xl border border-white/20 flex items-center justify-center gap-4 p-4">
+                  <span className="absolute top-2.5 end-2.5 px-2.5 py-0.5 rounded-full bg-slate-500/85 text-white text-[10px] font-bold">
+                    {isRtl ? 'مثال ورقة A4' : 'A4 Example'}
+                  </span>
+
+                  {/* Mini phone scanning illustration */}
+                  <div className="w-[74px] h-[126px] rounded-[14px] bg-slate-900 border-2 border-slate-700 p-1 flex flex-col items-center justify-between shadow-lg shrink-0">
+                    <div className="w-6 h-1 rounded-full bg-slate-700" />
+                    <div className="w-full flex-1 my-1 rounded-md bg-gradient-to-b from-amber-100 to-sky-100 flex items-center justify-center p-1">
+                      <div className="w-full h-9 rounded-sm border border-teal-500 bg-white shadow-xs flex items-center gap-1 px-1">
+                        <div className="w-3.5 h-4.5 rounded-[2px] bg-sky-200 shrink-0" />
+                        <div className="flex-1 space-y-0.5">
+                          <div className="h-0.5 w-full bg-slate-300 rounded" />
+                          <div className="h-0.5 w-3/4 bg-slate-300 rounded" />
+                          <div className="h-0.5 w-2/3 bg-teal-400/70 rounded" />
+                        </div>
+                      </div>
+                    </div>
+                    <div className="w-3.5 h-3.5 rounded-full border-2 border-teal-400" />
+                  </div>
+
+                  {/* Single A4 Sheet with Front + Back TOGETHER */}
+                  <div className="w-[116px] h-[164px] bg-white rounded-sm shadow-md border border-slate-200 flex flex-col items-center justify-center gap-3 p-2.5 shrink-0">
+                    {/* Front Card */}
+                    <div className="w-full h-[54px] rounded-[3px] border border-sky-200 bg-gradient-to-br from-sky-50 to-white p-1.5 flex items-center gap-1.5 shadow-xs">
+                      <div className="w-6 h-8 rounded-[2px] bg-sky-200/90 shrink-0" />
+                      <div className="flex-1 space-y-1">
+                        <div className="h-1 w-full bg-sky-600/40 rounded" />
+                        <div className="h-1 w-4/5 bg-slate-300 rounded" />
+                        <div className="h-1 w-3/5 bg-slate-200 rounded" />
+                      </div>
+                    </div>
+                    {/* Back Card */}
+                    <div className="w-full h-[54px] rounded-[3px] border border-slate-200 bg-gradient-to-br from-slate-50 to-white p-1.5 flex flex-col justify-between shadow-xs">
+                      <div className="h-2.5 w-full bg-slate-700/80 rounded-[1px]" />
+                      <div className="space-y-1">
+                        <div className="h-1 w-full bg-slate-300 rounded" />
+                        <div className="h-1 w-5/6 bg-slate-200 rounded" />
+                      </div>
+                      <div className="h-1.5 w-3/4 bg-slate-400/50 rounded" />
+                    </div>
+                  </div>
+                </div>
+
+                <p className="text-xs sm:text-sm text-slate-200 text-center max-w-xs leading-relaxed">
+                  {isRtl
+                    ? 'يمكنك إنشاء نسخ الهوية بوضع الوجه والظهر معاً في ورقة A4 واحدة ومشاركتها أو طباعتها فوراً.'
+                    : 'Scan front & back and place both sides together on one single A4 sheet ready to print or share.'}
+                </p>
+
+                {/* Preset cards: عام | بطاقة الهوية | جواز السفر */}
+                <div className="grid grid-cols-3 gap-2 w-full max-w-xs">
+                  {(
+                    [
+                      { id: 'general', labelAr: 'عام', labelEn: 'General', w: 85.6, h: 54 },
+                      { id: 'id', labelAr: 'بطاقة الهوية', labelEn: 'ID Card', w: 85.6, h: 54 },
+                      { id: 'passport', labelAr: 'جواز السفر', labelEn: 'Passport', w: 125, h: 88 },
+                    ] as const
+                  ).map((preset) => {
+                    const active = idCardPreset === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          setIdCardPreset(preset.id);
+                          onSelectIdPreset?.(preset.w, preset.h);
+                        }}
+                        className={`min-h-[52px] px-2 py-2 rounded-xl text-xs font-bold flex items-center justify-center text-center leading-tight transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-white text-slate-950 shadow-md'
+                            : 'bg-zinc-900 border border-white/10 text-slate-200 hover:bg-zinc-800'
+                        }`}
+                      >
+                        {isRtl ? preset.labelAr : preset.labelEn}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Primary Teal CTA: اصنع الآن */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (idCardPreset === 'passport') {
+                      onSelectIdPreset?.(125, 88);
+                    } else {
+                      onSelectIdPreset?.(85.6, 54);
+                    }
+                    setIdSideStep('front');
+                    setIdCardIntroDismissed(true);
+                  }}
+                  className="w-full max-w-xs min-h-[48px] rounded-full bg-teal-500 hover:bg-teal-400 active:scale-[0.98] text-slate-950 font-extrabold text-sm sm:text-base shadow-lg shadow-teal-500/20 transition-all cursor-pointer"
+                >
+                  {isRtl ? 'اصنع الآن' : 'Create Now'}
+                </button>
+              </div>
+            )}
+
           {/* Front/Back Switcher for ID Card Mode */}
-          {captureMode === 'id-card' && cameraStatus === 'ready' && (
+          {captureMode === 'id-card' && cameraStatus === 'ready' && idCardIntroDismissed && (
             <div className="absolute bottom-4 inset-x-0 flex justify-center z-10">
               <div className="bg-slate-950/80 backdrop-blur-md rounded-2xl p-1 flex items-center gap-1 border border-white/10">
                 <button
@@ -1099,7 +1586,10 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                   onClick={() => {
                     setQrResult(null);
                     onChangeMode(item.id);
-                    if (item.id === 'id-card') setIdSideStep('front');
+                    if (item.id === 'id-card') {
+                      setIdSideStep('front');
+                      setIdCardIntroDismissed(false);
+                    }
                   }}
                   className={`flex flex-col items-center gap-1 py-1.5 px-1 shrink-0 transition-colors cursor-pointer ${
                     active ? 'text-amber-300 font-bold' : 'text-slate-200 hover:text-white'

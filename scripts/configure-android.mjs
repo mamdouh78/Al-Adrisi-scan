@@ -173,8 +173,10 @@ if (fs.existsSync(manifestPath)) {
 
   const requiredPermissions = [
     '<uses-permission android:name="android.permission.CAMERA" />',
+    '<uses-permission android:name="android.permission.FLASHLIGHT" />',
     '<uses-feature android:name="android.hardware.camera" android:required="false" />',
     '<uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />',
+    '<uses-feature android:name="android.hardware.camera.flash" android:required="false" />',
     '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
     '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
     '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />',
@@ -245,6 +247,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
@@ -302,6 +307,8 @@ public class MainActivity extends BridgeActivity {
     private volatile String apkUpdateError = "";
     private volatile long apkUpdateStartedAt = 0L;
     private volatile File pendingInstallApkFile = null;
+    private volatile boolean nativeTorchOn = false;
+    private String cachedTorchCameraId = null;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private static void cleanWebViewUserAgent(WebSettings settings) {
@@ -467,6 +474,71 @@ public class MainActivity extends BridgeActivity {
             String url = pendingDeepLinkAuthUrl;
             pendingDeepLinkAuthUrl = null;
             return url != null ? url : "";
+        }
+
+        private String findRearTorchCameraId() {
+            if (cachedTorchCameraId != null) {
+                return cachedTorchCameraId;
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                return null;
+            }
+            try {
+                CameraManager camMgr = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+                if (camMgr == null) return null;
+                String fallbackId = null;
+                for (String camId : camMgr.getCameraIdList()) {
+                    CameraCharacteristics chars = camMgr.getCameraCharacteristics(camId);
+                    Boolean hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                    if (!Boolean.TRUE.equals(hasFlash)) continue;
+                    Integer lens = chars.get(CameraCharacteristics.LENS_FACING);
+                    if (lens != null && lens == CameraCharacteristics.LENS_FACING_BACK) {
+                        cachedTorchCameraId = camId;
+                        return camId;
+                    }
+                    if (fallbackId == null) {
+                        fallbackId = camId;
+                    }
+                }
+                cachedTorchCameraId = fallbackId;
+                return fallbackId;
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean isTorchAvailable() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                return false;
+            }
+            return findRearTorchCameraId() != null;
+        }
+
+        @JavascriptInterface
+        public String setTorchMode(final boolean enabled) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                return "unsupported";
+            }
+            try {
+                CameraManager camMgr = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+                String camId = findRearTorchCameraId();
+                if (camMgr == null || camId == null) {
+                    return "unsupported";
+                }
+                camMgr.setTorchMode(camId, enabled);
+                nativeTorchOn = enabled;
+                return "ok";
+            } catch (CameraAccessException cae) {
+                int reason = cae.getReason();
+                if (reason == CameraAccessException.CAMERA_IN_USE
+                    || reason == CameraAccessException.MAX_CAMERAS_IN_USE) {
+                    return "in_use";
+                }
+                return "error:" + reason;
+            } catch (Exception e) {
+                return "error";
+            }
         }
 
         @JavascriptInterface
@@ -955,6 +1027,26 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private void safeDisableNativeTorch() {
+        if (!nativeTorchOn || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return;
+        }
+        try {
+            CameraManager camMgr = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+            if (camMgr != null && cachedTorchCameraId != null) {
+                camMgr.setTorchMode(cachedTorchCameraId, false);
+            }
+        } catch (Exception ignored) {
+        }
+        nativeTorchOn = false;
+    }
+
+    @Override
+    public void onPause() {
+        safeDisableNativeTorch();
+        super.onPause();
+    }
+
     private void applySystemBarSafeInsets() {
         try {
             WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
@@ -1308,6 +1400,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        safeDisableNativeTorch();
         dismissActiveAuthDialog();
         if (activePrintWebView != null) {
             try {

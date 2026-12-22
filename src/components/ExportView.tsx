@@ -26,6 +26,7 @@ import {
   formatBytes,
   generatePdfBlob,
   PdfGenerationResult,
+  resolveCardPairPages,
   shareBlobOrDownload,
   shareBlobToTarget,
   triggerBlobDownload,
@@ -77,7 +78,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
   const [recompressingId, setRecompressingId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  const hasCardImages = Boolean(cardConfig.frontPageId || cardConfig.backPageId);
+  const { hasCardImages } = resolveCardPairPages(pages, cardConfig);
   const canExport = source === 'pages' ? pages.length > 0 : hasCardImages || pages.length > 0;
 
   const defaultFilename =

@@ -153,7 +153,7 @@ async function startEmbeddedServer() {
     res.setHeader('Pragma', 'no-cache');
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
-      const rawVersion = String(pkg.version || '1.7.21').replace(/^v/, '');
+      const rawVersion = String(pkg.version || '1.7.22').replace(/^v/, '');
       res.json({
         version: `v${rawVersion}`,
         rawVersion,
@@ -163,8 +163,8 @@ async function startEmbeddedServer() {
       });
     } catch {
       res.json({
-        version: 'v1.7.21',
-        rawVersion: '1.7.21',
+        version: 'v1.7.22',
+        rawVersion: '1.7.22',
         appName: 'I-Scan',
         desktop: true,
         serverTime: new Date().toISOString(),

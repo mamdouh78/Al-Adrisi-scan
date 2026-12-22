@@ -25,6 +25,8 @@ export interface AlIdrisiAndroidBridge {
   consumePendingAuthUrl?: () => string;
   downloadAndInstallApk?: (apkUrl: string) => boolean;
   getApkUpdateStatus?: () => string;
+  isTorchAvailable?: () => boolean;
+  setTorchMode?: (enabled: boolean) => string;
 }
 
 export interface NativeApkUpdateStatus {
@@ -235,5 +237,33 @@ export function nativeGetApkUpdateStatus(): NativeApkUpdateStatus | null {
     };
   } catch {
     return null;
+  }
+}
+
+export function isNativeTorchAvailable(): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.isTorchAvailable !== 'function') {
+    return false;
+  }
+  try {
+    return Boolean(bridge.isTorchAvailable());
+  } catch {
+    return false;
+  }
+}
+
+export function nativeSetTorchMode(enabled: boolean): 'ok' | 'in_use' | 'unsupported' | 'error' {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.setTorchMode !== 'function') {
+    return 'unsupported';
+  }
+  try {
+    const res = String(bridge.setTorchMode(enabled) || '');
+    if (res === 'ok') return 'ok';
+    if (res === 'in_use') return 'in_use';
+    if (res === 'unsupported') return 'unsupported';
+    return 'error';
+  } catch {
+    return 'error';
   }
 }

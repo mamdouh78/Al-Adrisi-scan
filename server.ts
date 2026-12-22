@@ -195,7 +195,7 @@ async function startServer() {
     try {
       const pkgPath = path.resolve(__dirname, 'package.json');
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
-      const rawVersion = String(pkg.version || '1.7.21').replace(/^v/, '');
+      const rawVersion = String(pkg.version || '1.7.22').replace(/^v/, '');
       res.json({
         version: `v${rawVersion}`,
         rawVersion,
@@ -204,8 +204,8 @@ async function startServer() {
       });
     } catch {
       res.json({
-        version: 'v1.7.21',
-        rawVersion: '1.7.21',
+        version: 'v1.7.22',
+        rawVersion: '1.7.22',
         appName: 'I-Scan',
         serverTime: new Date().toISOString(),
       });

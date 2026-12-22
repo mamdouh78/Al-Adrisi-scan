@@ -111,6 +111,9 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
     ? pages.findIndex((p) => p.id === viewerPageId)
     : -1;
   const viewerPage = viewerIndex >= 0 ? pages[viewerIndex] : null;
+  const idFrontPage = pages.find((p) => p.cardRole === 'front') ?? null;
+  const idBackPage = pages.find((p) => p.cardRole === 'back') ?? null;
+  const hasIdCardPair = Boolean(idFrontPage && idBackPage && idFrontPage.id !== idBackPage.id);
 
   const toggleSelectId = (id: string) => {
     setSelectedIds((prev) =>
@@ -443,6 +446,45 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
 
       {/* Main 2-Column Clean Page Grid (Exact CamScanner Folder Gallery Layout) */}
       <div className="flex-1 p-3.5 sm:p-5 overflow-y-auto">
+        {hasIdCardPair && idFrontPage && idBackPage && (
+          <div className="max-w-5xl mx-auto mb-4 rounded-2xl border border-teal-200 bg-teal-50/70 p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              {/* Mini A4 combined preview */}
+              <div className="w-12 h-16 bg-white rounded-md border border-teal-300 shadow-xs p-1 flex flex-col items-center justify-center gap-1 shrink-0">
+                <img
+                  src={idFrontPage.processedDataUrl}
+                  alt="Front"
+                  className="w-full h-5 object-cover rounded-[2px] border border-slate-200"
+                />
+                <img
+                  src={idBackPage.processedDataUrl}
+                  alt="Back"
+                  className="w-full h-5 object-cover rounded-[2px] border border-slate-200"
+                />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-bold text-teal-950 truncate">
+                  {isRtl
+                    ? 'الوجه والظهر مدمجان في ورقة A4 واحدة'
+                    : 'Front & Back combined on 1 A4 sheet'}
+                </p>
+                <p className="text-[11px] text-teal-800 mt-0.5 leading-relaxed">
+                  {isRtl
+                    ? 'عند الطباعة أو المشاركة أو تصدير PDF سيظهران معاً في صفحة واحدة.'
+                    : 'Printing, sharing, or exporting PDF will keep both sides on one single page.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onApproveAllAndContinue('card-a4')}
+              className="min-h-[38px] px-3.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <CreditCard className="w-4 h-4" />
+              <span>{isRtl ? 'عرض الورقة A4' : 'Open A4 Sheet'}</span>
+            </button>
+          </div>
+        )}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-5 max-w-5xl mx-auto">
           {pages.map((page, idx) => {
             const isSelected = selectedIds.includes(page.id);

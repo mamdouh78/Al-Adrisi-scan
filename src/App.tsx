@@ -52,8 +52,10 @@ import {
   A4_WIDTH_MM,
   exportLongVerticalImage,
   exportPagesToPptx,
+  generatePdfBlob,
   generatePdfFromImages,
   PdfGenerationResult,
+  resolveCardPairPages,
   triggerBlobDownload,
 } from './utils/exportUtils';
 import {
@@ -186,6 +188,9 @@ export default function App() {
     pages: PrintablePageItem[];
     initialSelectedIds?: string[];
     isCardA4?: boolean;
+    cardConfig?: CardA4Config;
+    cardFrontUrl?: string | null;
+    cardBackUrl?: string | null;
   } | null>(null);
   const [showGuide, setShowGuide] = useState(false);
   const [processingId, setProcessingId] = useState<string | null>(null);
@@ -2577,18 +2582,41 @@ export default function App() {
   );
 
   const handleAssignCardRole = useCallback((id: string, role: 'front' | 'back') => {
-    setPages((prev) =>
-      prev.map((p) => {
-        if (p.id === id) return { ...p, cardRole: role };
-        if (p.cardRole === role) return { ...p, cardRole: 'none' };
-        return p;
-      })
-    );
-    setCardConfig((prev) => ({
-      ...prev,
-      frontPageId: role === 'front' ? id : prev.frontPageId === id ? null : prev.frontPageId,
-      backPageId: role === 'back' ? id : prev.backPageId === id ? null : prev.backPageId,
-    }));
+    const nextPages = pagesRef.current.map((p) => {
+      if (p.id === id) return { ...p, cardRole: role };
+      if (p.cardRole === role) return { ...p, cardRole: 'none' as const };
+      return p;
+    });
+    pagesRef.current = nextPages;
+    setPages(nextPages);
+
+    const prevCfg = cardConfigRef.current;
+    const nextCfg: CardA4Config = {
+      ...prevCfg,
+      frontPageId: role === 'front' ? id : prevCfg.frontPageId === id ? null : prevCfg.frontPageId,
+      backPageId: role === 'back' ? id : prevCfg.backPageId === id ? null : prevCfg.backPageId,
+    };
+    cardConfigRef.current = nextCfg;
+    setCardConfig(nextCfg);
+
+    const currBatchId = activeBatchIdRef.current;
+    if (currBatchId) {
+      const existing = scanBatchesRef.current.find((b) => b.id === currBatchId);
+      if (existing) {
+        const updatedBatch: ScanBatchFolder = {
+          ...existing,
+          pages: nextPages,
+          cardConfig: nextCfg,
+          updatedAt: Date.now(),
+        };
+        setScanBatches((prev) => {
+          const updated = prev.map((b) => (b.id === currBatchId ? updatedBatch : b));
+          scanBatchesRef.current = updated;
+          return updated;
+        });
+        void putScanBatch(updatedBatch);
+      }
+    }
   }, []);
 
   const handleStartNewScanBatch = useCallback(
@@ -2646,7 +2674,11 @@ export default function App() {
       if (nextView === 'capture') {
         setCaptureMode(mode);
       } else if (nextView === 'export') {
-        setExportSource('pages');
+        const targetBatch = scanBatchesRef.current.find((b) => b.id === batchId);
+        const batchPages = targetBatch?.pages ?? pagesRef.current;
+        const batchCfg = targetBatch?.cardConfig ?? cardConfigRef.current;
+        const { hasCardPair } = resolveCardPairPages(batchPages, batchCfg);
+        setExportSource(hasCardPair ? 'card-a4' : 'pages');
       } else if (nextView === 'edit') {
         setEditorSubTabIntent('clean');
       }
@@ -2855,10 +2887,12 @@ export default function App() {
           break;
 
         case 'to-pdf':
-        case 'compress-pdf':
-          setExportSource('pages');
+        case 'compress-pdf': {
+          const { hasCardPair } = resolveCardPairPages(currentPages, cardConfigRef.current);
+          setExportSource(hasCardPair ? 'card-a4' : 'pages');
           openWorkspace('export');
           break;
+        }
 
         case 'scan-device':
           await handleScanHardwareFromDesktop();
@@ -3038,10 +3072,20 @@ export default function App() {
 
   const triggerPrint = useCallback(
     (src: 'pages' | 'card-a4', initialSelectedIds?: string[]) => {
-      if (src === 'card-a4') {
-        const front = pagesRef.current.find((p) => p.id === cardConfigRef.current.frontPageId);
-        const back = pagesRef.current.find((p) => p.id === cardConfigRef.current.backPageId);
-        if (!front && !back) {
+      const currPages = pagesRef.current;
+      const cardInfo = resolveCardPairPages(currPages, cardConfigRef.current);
+      const selectedSubset =
+        initialSelectedIds && initialSelectedIds.length > 0
+          ? currPages.filter((p) => initialSelectedIds.includes(p.id))
+          : currPages;
+      const subsetCardInfo = resolveCardPairPages(selectedSubset, cardConfigRef.current);
+      const autoCardA4 =
+        src === 'card-a4' ||
+        (selectedSubset.length >= 2 && subsetCardInfo.hasCardPair);
+
+      if (autoCardA4) {
+        const resolved = src === 'card-a4' ? cardInfo : subsetCardInfo;
+        if (!resolved.hasCardImages) {
           showNotice(isRtl ? 'اختر وجه أو ظهر البطاقة للطباعة أولاً' : 'Assign front or back card first');
           return;
         }
@@ -3049,15 +3093,17 @@ export default function App() {
         setPrintSource('card-a4');
         setPrintModalData({
           title: isRtl ? 'طباعة البطاقة A4 (1:1)' : 'ID Card A4 Sheet (1:1)',
-          pages: [front, back]
+          pages: [resolved.frontPage, resolved.backPage]
             .filter((p): p is ScannedPage => Boolean(p))
             .map((p) => ({ id: p.id, title: p.title, url: p.processedDataUrl })),
           isCardA4: true,
+          cardConfig: resolved.effectiveConfig,
+          cardFrontUrl: resolved.frontPage?.processedDataUrl ?? null,
+          cardBackUrl: resolved.backPage?.processedDataUrl ?? null,
         });
         return;
       }
 
-      const currPages = pagesRef.current;
       if (currPages.length === 0) {
         showNotice(isRtl ? 'لا توجد صفحات للطباعة' : 'No pages to print');
         return;
@@ -3065,6 +3111,7 @@ export default function App() {
       const activeBatchTitle =
         scanBatchesRef.current.find((b) => b.id === activeBatchIdRef.current)?.name || 'iscan';
 
+      setPrintSource('pages');
       setPrintModalData({
         title: activeBatchTitle,
         pages: currPages.map((p) => ({
@@ -3088,6 +3135,27 @@ export default function App() {
         );
         return;
       }
+      const selectedSubset =
+        initialSelectedIds && initialSelectedIds.length > 0
+          ? batch.pages.filter((p) => initialSelectedIds.includes(p.id))
+          : batch.pages;
+      const cardInfo = resolveCardPairPages(selectedSubset, batch.cardConfig);
+      if (selectedSubset.length >= 2 && cardInfo.hasCardPair) {
+        setPrintOverrideImages(null);
+        setPrintSource('card-a4');
+        setPrintModalData({
+          title: batch.name,
+          pages: [cardInfo.frontPage, cardInfo.backPage]
+            .filter((p): p is ScannedPage => Boolean(p))
+            .map((p) => ({ id: p.id, title: p.title, url: p.processedDataUrl })),
+          isCardA4: true,
+          cardConfig: cardInfo.effectiveConfig,
+          cardFrontUrl: cardInfo.frontPage?.processedDataUrl ?? null,
+          cardBackUrl: cardInfo.backPage?.processedDataUrl ?? null,
+        });
+        return;
+      }
+      setPrintSource('pages');
       setPrintModalData({
         title: batch.name,
         pages: batch.pages.map((p) => ({
@@ -3448,9 +3516,21 @@ export default function App() {
     ? (activeView as MainTab)
     : lastMainTab;
 
-  const frontCardPage = pages.find((p) => p.id === cardConfig.frontPageId) ?? null;
-  const backCardPage = pages.find((p) => p.id === cardConfig.backPageId) ?? null;
-  const cardScale = cardConfig.scalePercent / 100;
+  const {
+    frontPage: frontCardPage,
+    backPage: backCardPage,
+    effectiveConfig: effectiveCardConfig,
+  } = resolveCardPairPages(pages, cardConfig);
+  const printCardConfig = printModalData?.cardConfig ?? effectiveCardConfig;
+  const printCardScale = printCardConfig.scalePercent / 100;
+  const printCardFrontUrl =
+    printModalData?.cardFrontUrl !== undefined
+      ? printModalData.cardFrontUrl
+      : frontCardPage?.processedDataUrl ?? null;
+  const printCardBackUrl =
+    printModalData?.cardBackUrl !== undefined
+      ? printModalData.cardBackUrl
+      : backCardPage?.processedDataUrl ?? null;
 
   const isMobileAuthRelay =
     typeof window !== 'undefined' &&
@@ -3863,7 +3943,8 @@ export default function App() {
               openWorkspace('ocr');
             }}
             onOpenExport={() => {
-              setExportSource('pages');
+              const { hasCardPair } = resolveCardPairPages(pagesRef.current, cardConfigRef.current);
+              setExportSource(hasCardPair ? 'card-a4' : 'pages');
               openWorkspace('export');
             }}
             onOpenTools={() => openWorkspace('tools')}
@@ -4030,6 +4111,20 @@ export default function App() {
               openWorkspace('batch-review');
             }}
             onNavigateCardA4={() => openWorkspace('card-a4')}
+            onSelectIdPreset={(w, h) => {
+              setCardConfig((prev) => {
+                const pos = getPresetPositions('vertical', w, h, prev.scalePercent);
+                const nextCfg = {
+                  ...prev,
+                  cardWidthMm: w,
+                  cardHeightMm: h,
+                  layout: 'vertical' as const,
+                  ...pos,
+                };
+                cardConfigRef.current = nextCfg;
+                return nextCfg;
+              });
+            }}
             onNavigateOcr={(mode) => {
               setOcrOutputMode(mode);
               openWorkspace('ocr');
@@ -4095,10 +4190,14 @@ export default function App() {
               if (targetPages.length === 0) return;
               const batchTitle =
                 scanBatches.find((b) => b.id === activeBatchId)?.name || 'iscan';
-              const pdfRes = await generatePdfFromImages(
-                targetPages.map((p) => p.processedDataUrl),
-                'medium'
-              );
+              const cardInfo = resolveCardPairPages(targetPages, cardConfig);
+              const pdfRes =
+                targetPages.length >= 2 && cardInfo.hasCardPair
+                  ? await generatePdfBlob(targetPages, cardInfo.effectiveConfig, 'card-a4', 'medium')
+                  : await generatePdfFromImages(
+                      targetPages.map((p) => p.processedDataUrl),
+                      'medium'
+                    );
               setShareSheetTarget({
                 blob: pdfRes.blob,
                 filename: `${batchTitle}.pdf`,
@@ -4112,7 +4211,8 @@ export default function App() {
             onPrintBatch={(selectedIds) => triggerPrint('pages', selectedIds)}
             onApproveAllAndContinue={(target) => {
               if (target === 'export') {
-                setExportSource('pages');
+                const { hasCardPair } = resolveCardPairPages(pagesRef.current, cardConfigRef.current);
+                setExportSource(hasCardPair ? 'card-a4' : 'pages');
                 openWorkspace('export');
               } else if (target === 'card-a4') {
                 openWorkspace('card-a4');
@@ -4168,7 +4268,8 @@ export default function App() {
             onGoCapture={() => openWorkspace('capture')}
             onGoCardA4={() => openWorkspace('card-a4')}
             onGoExport={() => {
-              setExportSource('pages');
+              const { hasCardPair } = resolveCardPairPages(pagesRef.current, cardConfigRef.current);
+              setExportSource(hasCardPair ? 'card-a4' : 'pages');
               openWorkspace('export');
             }}
             onGoOcr={() => {
@@ -4187,6 +4288,10 @@ export default function App() {
             config={cardConfig}
             onChangeConfig={setCardConfig}
             onUploadCardSide={handleUploadCardSide}
+            onScanWithCamera={() => {
+              setCaptureMode('id-card');
+              openWorkspace('capture');
+            }}
             onExportCardPdf={() => {
               setExportSource('card-a4');
               openWorkspace('export');
@@ -4412,9 +4517,9 @@ export default function App() {
           pages={printModalData.pages}
           initialSelectedIds={printModalData.initialSelectedIds}
           isCardA4={printModalData.isCardA4}
-          cardConfig={cardConfig}
-          cardFrontUrl={frontCardPage?.processedDataUrl ?? null}
-          cardBackUrl={backCardPage?.processedDataUrl ?? null}
+          cardConfig={printCardConfig}
+          cardFrontUrl={printCardFrontUrl}
+          cardBackUrl={printCardBackUrl}
           onSyncPrintOverride={syncPrintOverride}
           onClose={() => {
             setPrintModalData(null);
@@ -4438,32 +4543,32 @@ export default function App() {
             className="print-page relative bg-white"
             style={{ width: `${A4_WIDTH_MM}mm`, height: `${A4_HEIGHT_MM}mm`, display: 'block' }}
           >
-            {frontCardPage && (
+            {printCardFrontUrl && (
               <img
-                src={frontCardPage.processedDataUrl}
+                src={printCardFrontUrl}
                 alt="Card Front"
                 style={{
                   position: 'absolute',
-                  left: `${cardConfig.frontPos.xMm}mm`,
-                  top: `${cardConfig.frontPos.yMm}mm`,
-                  width: `${cardConfig.cardWidthMm * cardScale}mm`,
-                  height: `${cardConfig.cardHeightMm * cardScale}mm`,
-                  border: cardConfig.showCutGuides ? '0.3mm dashed #64748b' : 'none',
+                  left: `${printCardConfig.frontPos.xMm}mm`,
+                  top: `${printCardConfig.frontPos.yMm}mm`,
+                  width: `${printCardConfig.cardWidthMm * printCardScale}mm`,
+                  height: `${printCardConfig.cardHeightMm * printCardScale}mm`,
+                  border: printCardConfig.showCutGuides ? '0.3mm dashed #64748b' : 'none',
                   objectFit: 'fill',
                 }}
               />
             )}
-            {backCardPage && (
+            {printCardBackUrl && (
               <img
-                src={backCardPage.processedDataUrl}
+                src={printCardBackUrl}
                 alt="Card Back"
                 style={{
                   position: 'absolute',
-                  left: `${cardConfig.backPos.xMm}mm`,
-                  top: `${cardConfig.backPos.yMm}mm`,
-                  width: `${cardConfig.cardWidthMm * cardScale}mm`,
-                  height: `${cardConfig.cardHeightMm * cardScale}mm`,
-                  border: cardConfig.showCutGuides ? '0.3mm dashed #64748b' : 'none',
+                  left: `${printCardConfig.backPos.xMm}mm`,
+                  top: `${printCardConfig.backPos.yMm}mm`,
+                  width: `${printCardConfig.cardWidthMm * printCardScale}mm`,
+                  height: `${printCardConfig.cardHeightMm * printCardScale}mm`,
+                  border: printCardConfig.showCutGuides ? '0.3mm dashed #64748b' : 'none',
                   objectFit: 'fill',
                 }}
               />

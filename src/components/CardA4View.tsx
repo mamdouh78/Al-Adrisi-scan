@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowLeftRight,
+  Camera,
   CreditCard,
   FileDown,
   ImagePlus,
@@ -12,8 +13,13 @@ import {
 } from 'lucide-react';
 import { CardA4Config, CardLayoutPreset, Language, ScannedPage } from '../types';
 import { TranslationSchema } from '../i18n/translations';
-import { A4_HEIGHT_MM, A4_WIDTH_MM } from '../utils/exportUtils';
-import { loadImage } from '../utils/imageProcessing';
+import {
+  A4_HEIGHT_MM,
+  A4_WIDTH_MM,
+  renderCardA4Canvas,
+  resolveCardPairPages,
+  triggerBlobDownload,
+} from '../utils/exportUtils';
 
 interface CardA4ViewProps {
   lang: Language;
@@ -22,6 +28,7 @@ interface CardA4ViewProps {
   config: CardA4Config;
   onChangeConfig: (updater: (prev: CardA4Config) => CardA4Config) => void;
   onUploadCardSide: (side: 'front' | 'back', dataUrl: string) => Promise<void>;
+  onScanWithCamera?: () => void;
   onExportCardPdf: () => void;
   onPrintCardA4: () => void;
 }
@@ -62,6 +69,7 @@ export const CardA4View: React.FC<CardA4ViewProps> = ({
   config,
   onChangeConfig,
   onUploadCardSide,
+  onScanWithCamera,
   onExportCardPdf,
   onPrintCardA4,
 }) => {
@@ -75,8 +83,7 @@ export const CardA4View: React.FC<CardA4ViewProps> = ({
     offsetYMm: number;
   } | null>(null);
 
-  const frontPage = pages.find((p) => p.id === config.frontPageId) ?? null;
-  const backPage = pages.find((p) => p.id === config.backPageId) ?? null;
+  const { frontPage, backPage, effectiveConfig } = resolveCardPairPages(pages, config);
 
   const scale = config.scalePercent / 100;
   const effectiveW = config.cardWidthMm * scale;
@@ -118,36 +125,18 @@ export const CardA4View: React.FC<CardA4ViewProps> = ({
 
   const handleExportSingleCardImage = async () => {
     if (!frontPage && !backPage) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = 1240;
-    canvas.height = 1754;
-    const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    const pxPerMm = canvas.width / A4_WIDTH_MM;
-    const scale = config.scalePercent / 100;
-    const w = config.cardWidthMm * scale * pxPerMm;
-    const h = config.cardHeightMm * scale * pxPerMm;
-
-    if (frontPage?.processedDataUrl) {
-      const imgFront = await loadImage(frontPage.processedDataUrl);
-      const fx = config.frontPos.xMm * pxPerMm;
-      const fy = config.frontPos.yMm * pxPerMm;
-      ctx.drawImage(imgFront, fx, fy, w, h);
+    const canvas = await renderCardA4Canvas(
+      effectiveConfig,
+      frontPage?.processedDataUrl ?? null,
+      backPage?.processedDataUrl ?? null,
+      200
+    );
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.94)
+    );
+    if (blob) {
+      triggerBlobDownload(blob, `iscan-id-card-a4-${Date.now()}.jpg`);
     }
-    if (backPage?.processedDataUrl) {
-      const imgBack = await loadImage(backPage.processedDataUrl);
-      const bx = config.backPos.xMm * pxPerMm;
-      const by = config.backPos.yMm * pxPerMm;
-      ctx.drawImage(imgBack, bx, by, w, h);
-    }
-
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
-    const link = document.createElement('a');
-    link.href = dataUrl;
-    link.download = `iscan-id-card-combined-${Date.now()}.jpg`;
-    link.click();
   };
 
   const clientToMm = (clientX: number, clientY: number) => {
@@ -251,6 +240,21 @@ export const CardA4View: React.FC<CardA4ViewProps> = ({
             <p className="text-xs text-slate-500 mt-0.5">{t.subtitle}</p>
           </div>
 
+          {onScanWithCamera && (
+            <button
+              type="button"
+              onClick={onScanWithCamera}
+              className="w-full min-h-[44px] px-4 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <Camera className="w-4 h-4 shrink-0" />
+              <span>
+                {lang === 'ar'
+                  ? 'تصوير الوجه والظهر بالكاميرا (A4 واحدة)'
+                  : 'Scan Front & Back with Camera (1 A4)'}
+              </span>
+            </button>
+          )}
+
           {/* Front & Back Selectors */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
             <input
@@ -282,7 +286,7 @@ export const CardA4View: React.FC<CardA4ViewProps> = ({
                 </button>
               </div>
               <select
-                value={config.frontPageId ?? ''}
+                value={frontPage?.id ?? config.frontPageId ?? ''}
                 onChange={(e) =>
                   onChangeConfig((prev) => ({
                     ...prev,
@@ -314,7 +318,7 @@ export const CardA4View: React.FC<CardA4ViewProps> = ({
                 </button>
               </div>
               <select
-                value={config.backPageId ?? ''}
+                value={backPage?.id ?? config.backPageId ?? ''}
                 onChange={(e) =>
                   onChangeConfig((prev) => ({
                     ...prev,
