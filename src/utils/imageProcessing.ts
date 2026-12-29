@@ -42,6 +42,101 @@ export function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
+function releaseCanvas(canvas: HTMLCanvasElement): void {
+  try {
+    canvas.width = 1;
+    canvas.height = 1;
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Safely reads an imported image File and normalizes huge phone photos
+ * (e.g. 12–50MP / 5–15MB) down to a crisp JPEG data URL so multi-image imports
+ * (10, 20, 50+ photos) do not exhaust Android WebView memory or IndexedDB quota.
+ */
+export async function readAndNormalizeImageFile(
+  file: File,
+  maxDim = 2000,
+  quality = 0.86
+): Promise<string> {
+  const shouldKeepRaw = file.type === 'image/png' && file.size > 0 && file.size <= 350_000;
+  if (shouldKeepRaw) {
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error ?? new Error('FileReader failed'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  let bitmap: ImageBitmap | null = null;
+  let objectUrl: string | null = null;
+  let canvas: HTMLCanvasElement | null = null;
+
+  try {
+    if (typeof createImageBitmap === 'function') {
+      try {
+        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      } catch {
+        bitmap = await createImageBitmap(file);
+      }
+      const srcW = bitmap.width || 1;
+      const srcH = bitmap.height || 1;
+      const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+      const outW = Math.max(1, Math.round(srcW * scale));
+      const outH = Math.max(1, Math.round(srcH * scale));
+      canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas unavailable');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, outW, outH);
+      ctx.drawImage(bitmap, 0, 0, outW, outH);
+      return canvas.toDataURL('image/jpeg', quality);
+    }
+
+    objectUrl = URL.createObjectURL(file);
+    const img = await loadImage(objectUrl);
+    const srcW = img.naturalWidth || 1;
+    const srcH = img.naturalHeight || 1;
+    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+    const outW = Math.max(1, Math.round(srcW * scale));
+    const outH = Math.max(1, Math.round(srcH * scale));
+    canvas = document.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, outW, outH);
+    ctx.drawImage(img, 0, 0, outW, outH);
+    return canvas.toDataURL('image/jpeg', quality);
+  } catch {
+    // Fallback to raw FileReader when bitmap/canvas decoding fails
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error ?? new Error('FileReader failed'));
+      reader.readAsDataURL(file);
+    });
+  } finally {
+    if (canvas) releaseCanvas(canvas);
+    if (bitmap) {
+      try {
+        bitmap.close();
+      } catch {
+        // ignore
+      }
+    }
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+}
+
 /**
  * Solves an 8x8 linear system using Gaussian elimination with partial pivoting
  * to map 4 destination points (u,v) -> 4 source points (x,y).
@@ -1511,26 +1606,26 @@ export function analyzeSmartDocumentEnhancements(
 
   if (profile === 'card') {
     const rawShadow =
-      36 +
-      darkShadowFraction * 52 +
-      deepShadowFraction * 28 +
-      (illuminationSpread / 120) * 24 +
-      (isEnhanceMode ? 10 : 0);
-    shadowRemoval = Math.round(clampNum(rawShadow, 34, 84));
-    glareReduction = Math.round(clampNum(16 + glareFraction * 180 + (isEnhanceMode ? 6 : 0), 14, 62));
+      42 +
+      darkShadowFraction * 54 +
+      deepShadowFraction * 30 +
+      (illuminationSpread / 115) * 26 +
+      (isEnhanceMode ? 12 : 0);
+    shadowRemoval = Math.round(clampNum(rawShadow, 40, 88));
+    glareReduction = Math.round(clampNum(22 + glareFraction * 205 + (isEnhanceMode ? 8 : 0), 18, 70));
 
     // Gentle exposure correction that keeps ID portraits natural
-    const targetMid = 188;
-    const lumDelta = (targetMid - p70Lum) * 0.16;
-    brightness = Math.round(clampNum(lumDelta + (isEnhanceMode ? 2 : 0) - glareFraction * 25, -8, 20));
+    const targetMid = 192;
+    const lumDelta = (targetMid - p70Lum) * 0.17;
+    brightness = Math.round(clampNum(lumDelta + (isEnhanceMode ? 3 : 0) - glareFraction * 28, -8, 22));
     contrast = Math.round(
       clampNum(
-        6 + Math.max(0, 145 - contrastSpan) * 0.15 + darkShadowFraction * 8 + (isEnhanceMode ? 4 : 0),
-        6,
-        22
+        8 + Math.max(0, 150 - contrastSpan) * 0.16 + darkShadowFraction * 9 + (isEnhanceMode ? 4 : 0),
+        8,
+        24
       )
     );
-    sharpness = isEnhanceMode ? 30 : 24;
+    sharpness = isEnhanceMode ? 32 : 26;
   } else {
     const hasModerateOrHeavyShadow =
       deepShadowFraction > 0.06 || darkShadowFraction > 0.14 || illuminationSpread > 36;
@@ -1744,6 +1839,7 @@ function warpPerspective(
   const srcCtx = srcCanvas.getContext('2d')!;
   srcCtx.drawImage(img, 0, 0, sampleW, sampleH);
   const srcData = srcCtx.getImageData(0, 0, sampleW, sampleH).data;
+  releaseCanvas(srcCanvas);
 
   const scaledSrcPts: [Point2D, Point2D, Point2D, Point2D] = [
     { x: corners[0].x * sampleW, y: corners[0].y * sampleH },
@@ -1840,6 +1936,7 @@ function rotateCanvas(canvas: HTMLCanvasElement, rotation: 0 | 90 | 180 | 270): 
   ctx.translate(out.width / 2, out.height / 2);
   ctx.rotate((rotation * Math.PI) / 180);
   ctx.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
+  releaseCanvas(canvas);
   return out;
 }
 
@@ -2518,9 +2615,14 @@ export async function processPagePipeline(
   applyWatermark(canvas, page);
   await applySignature(canvas, page);
 
+  const outDataUrl = canvas.toDataURL('image/jpeg', maxDim <= 960 ? 0.88 : 0.92);
+  const outWidth = canvas.width;
+  const outHeight = canvas.height;
+  releaseCanvas(canvas);
+
   return {
-    dataUrl: canvas.toDataURL('image/jpeg', maxDim <= 960 ? 0.88 : 0.92),
-    width: canvas.width,
-    height: canvas.height,
+    dataUrl: outDataUrl,
+    width: outWidth,
+    height: outHeight,
   };
 }

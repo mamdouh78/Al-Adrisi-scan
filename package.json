@@ -1,7 +1,7 @@
 {
   "name": "i-scan",
   "private": true,
-  "version": "1.7.22",
+  "version": "1.7.23",
   "description": "I-Scan - ماسح ضوئي ذكي للمستندات والبطاقات الشخصية مع تنسيق A4 وتصدير PDF و Word",
   "author": "Eng. Mamdouh Idris",
   "type": "module",

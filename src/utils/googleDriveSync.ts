@@ -1042,6 +1042,72 @@ export async function uploadDocumentToDrive(
   };
 }
 
+async function recompressDataUrlForSync(
+  dataUrl: string,
+  maxDim = 1600,
+  quality = 0.78
+): Promise<string> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length < 350_000) {
+    return dataUrl;
+  }
+  return await new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w0 = img.naturalWidth || 1;
+        const h0 = img.naturalHeight || 1;
+        const scale = Math.min(1, maxDim / Math.max(w0, h0));
+        const w = Math.max(1, Math.round(w0 * scale));
+        const h = Math.max(1, Math.round(h0 * scale));
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const compact = c.toDataURL('image/jpeg', quality);
+        c.width = 1;
+        c.height = 1;
+        resolve(compact.length < dataUrl.length ? compact : dataUrl);
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+/**
+ * Compresses oversized base64 page images inside a ScanBatchFolder payload before Drive sync
+ * so uploads complete significantly faster and use far less cloud storage.
+ */
+export async function compactScanBatchForDrive<
+  T extends { pages: Array<{ originalDataUrl: string; processedDataUrl: string }> }
+>(batch: T): Promise<T> {
+  const nextPages = await Promise.all(
+    batch.pages.map(async (page) => {
+      const processed = await recompressDataUrlForSync(page.processedDataUrl, 1600, 0.78);
+      // Avoid duplicating identical base64 strings
+      const original =
+        page.originalDataUrl === page.processedDataUrl
+          ? processed
+          : await recompressDataUrlForSync(page.originalDataUrl, 1400, 0.72);
+      return {
+        ...page,
+        originalDataUrl: original,
+        processedDataUrl: processed,
+      };
+    })
+  );
+  return { ...batch, pages: nextPages };
+}
+
 export async function uploadJsonPackageToDrive(
   filename: string,
   payload: unknown,

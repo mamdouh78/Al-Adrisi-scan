@@ -4,9 +4,13 @@ import {
   CloudUpload,
   CreditCard,
   Download,
+  Eye,
+  EyeOff,
   FileDown,
   FileText,
+  Hash,
   Loader2,
+  Lock,
   MessageCircle,
   Minimize2,
   Presentation,
@@ -68,6 +72,10 @@ export const ExportView: React.FC<ExportViewProps> = ({
 }) => {
   const [compression, setCompression] = useState<CompressionLevel>('medium');
   const [customFilename, setCustomFilename] = useState<string>('');
+  const [pdfPassword, setPdfPassword] = useState<string>('');
+  const [showPdfPassword, setShowPdfPassword] = useState(false);
+  const [showPageNumbers, setShowPageNumbers] = useState(false);
+  const [headerText, setHeaderText] = useState<string>('');
   const [previewResult, setPreviewResult] = useState<PdfGenerationResult | null>(null);
   const [lastSavedResult, setLastSavedResult] = useState<{
     record: SavedDocumentRecord;
@@ -77,6 +85,13 @@ export const ExportView: React.FC<ExportViewProps> = ({
   const [recompressTargetLevel, setRecompressTargetLevel] = useState<CompressionLevel>('high');
   const [recompressingId, setRecompressingId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const isRtl = lang === 'ar';
+  const pdfOptions = {
+    password: pdfPassword.trim() || undefined,
+    showPageNumbers,
+    headerText: headerText.trim() || undefined,
+  };
 
   const { hasCardImages } = resolveCardPairPages(pages, cardConfig);
   const canExport = source === 'pages' ? pages.length > 0 : hasCardImages || pages.length > 0;
@@ -94,7 +109,11 @@ export const ExportView: React.FC<ExportViewProps> = ({
     const compute = async () => {
       setCalculating(true);
       try {
-        const res = await generatePdfBlob(pages, cardConfig, source, compression);
+        const res = await generatePdfBlob(pages, cardConfig, source, compression, {
+          password: pdfPassword.trim() || undefined,
+          showPageNumbers,
+          headerText: headerText.trim() || undefined,
+        });
         if (!cancelled) {
           setPreviewResult(res);
         }
@@ -107,7 +126,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [pages, cardConfig, source, compression, canExport]);
+  }, [pages, cardConfig, source, compression, canExport, pdfPassword, showPageNumbers, headerText]);
 
   const showTempStatus = (msg: string) => {
     setStatusMessage(msg);
@@ -122,7 +141,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
   const handleDownloadAndSave = async () => {
     if (!canExport) return;
     const res =
-      previewResult ?? (await generatePdfBlob(pages, cardConfig, source, compression));
+      previewResult ?? (await generatePdfBlob(pages, cardConfig, source, compression, pdfOptions));
     const filename = resolveFilename();
     triggerBlobDownload(res.blob, filename);
     const saved = await onSaveExportedPdf(filename, res, compression);
@@ -133,7 +152,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
   const handleSaveOnly = async () => {
     if (!canExport) return;
     const res =
-      previewResult ?? (await generatePdfBlob(pages, cardConfig, source, compression));
+      previewResult ?? (await generatePdfBlob(pages, cardConfig, source, compression, pdfOptions));
     const filename = resolveFilename();
     const saved = await onSaveExportedPdf(filename, res, compression);
     setLastSavedResult({ record: saved, baselineBytes: res.baselineBytes });
@@ -143,7 +162,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
   const handleShare = async () => {
     if (!canExport) return;
     const res =
-      previewResult ?? (await generatePdfBlob(pages, cardConfig, source, compression));
+      previewResult ?? (await generatePdfBlob(pages, cardConfig, source, compression, pdfOptions));
     const filename = resolveFilename();
     const saved = await onSaveExportedPdf(filename, res, compression);
     if (onOpenShareSheet) {
@@ -170,7 +189,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
   const handleQuickWhatsApp = async () => {
     if (!canExport) return;
     const res =
-      previewResult ?? (await generatePdfBlob(pages, cardConfig, source, compression));
+      previewResult ?? (await generatePdfBlob(pages, cardConfig, source, compression, pdfOptions));
     const filename = resolveFilename();
     const saved = await onSaveExportedPdf(filename, res, compression);
     const outcome = await shareBlobToTarget(res.blob, filename, 'whatsapp', {
@@ -296,6 +315,77 @@ export const ExportView: React.FC<ExportViewProps> = ({
               );
             })}
           </div>
+        </div>
+
+        {/* Advanced PDF Options: Password, Page Numbers & Header */}
+        <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50/80 border border-slate-200 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold text-slate-700">
+              {isRtl ? 'خيارات احترافية للـ PDF (اختياري)' : 'Advanced PDF Options (Optional)'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowPageNumbers((v) => !v)}
+              className={`min-h-[34px] px-3 rounded-lg border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                showPageNumbers
+                  ? 'bg-teal-700 text-white border-teal-700'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <Hash className="w-3.5 h-3.5" />
+              <span>{isRtl ? 'ترقيم الصفحات (1/N)' : 'Page Numbers (1/N)'}</span>
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="space-y-1">
+              <label className="text-[11px] font-semibold text-slate-600 flex items-center gap-1">
+                <Lock className="w-3 h-3 text-teal-700" />
+                <span>{isRtl ? 'كلمة مرور لحماية الملف' : 'Password Protection'}</span>
+              </label>
+              <div className="relative">
+                <input
+                  type={showPdfPassword ? 'text' : 'password'}
+                  dir="ltr"
+                  value={pdfPassword}
+                  onChange={(e) => setPdfPassword(e.target.value)}
+                  placeholder={isRtl ? 'اتركها فارغة بدون قفل' : 'Leave blank for no password'}
+                  className="w-full min-h-[42px] px-3 pe-10 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-teal-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPdfPassword((v) => !v)}
+                  aria-label={isRtl ? 'إظهار/إخفاء كلمة المرور' : 'Toggle password visibility'}
+                  className="absolute inset-y-0 end-2 flex items-center text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  {showPdfPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-semibold text-slate-600 flex items-center gap-1">
+                <FileText className="w-3 h-3 text-teal-700" />
+                <span>{isRtl ? 'ترويسة أعلى كل صفحة' : 'Header Text on Every Page'}</span>
+              </label>
+              <input
+                type="text"
+                dir="auto"
+                value={headerText}
+                onChange={(e) => setHeaderText(e.target.value)}
+                placeholder={isRtl ? 'مثال: شركة النور — مستند رسمي' : 'e.g. Official Document'}
+                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-teal-600"
+              />
+            </div>
+          </div>
+          {pdfPassword.trim() && (
+            <p className="text-[11px] font-semibold text-teal-800 flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {isRtl
+                  ? 'سيتم تشفير ملف الـ PDF وحمايته بكلمة المرور عند التحميل أو المشاركة.'
+                  : 'This PDF will be encrypted with your password when downloaded or shared.'}
+              </span>
+            </p>
+          )}
         </div>
 
         {/* Estimated File Size & Baseline Before Export */}

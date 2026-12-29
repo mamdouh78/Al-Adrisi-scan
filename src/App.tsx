@@ -43,6 +43,7 @@ import {
   detectDocumentProfile,
   loadImage,
   processPagePipeline,
+  readAndNormalizeImageFile,
   smartEnhanceScannedPage,
 } from './utils/imageProcessing';
 import { detectDocumentCornersWithAI } from './utils/aiEdgeDetect';
@@ -117,6 +118,7 @@ import {
   signOutGoogleSession,
   subscribeGoogleAuthState,
   trashDriveFile,
+  compactScanBatchForDrive,
   uploadDocumentToDrive,
   uploadJsonPackageToDrive,
 } from './utils/googleDriveSync';
@@ -743,9 +745,12 @@ export default function App() {
           name: syncedBatchName,
           syncStatus: 'synced',
         };
+        const compactPayload = user.isDemo
+          ? payload
+          : await compactScanBatchForDrive(payload);
         const res = await uploadJsonPackageToDrive(
           packageFilename,
-          payload,
+          compactPayload,
           folderId,
           target.driveFileId,
           user.isDemo
@@ -1756,13 +1761,17 @@ export default function App() {
         timestampWatermark?: boolean;
         replacePageId?: string;
         batchName?: string;
+        preferFastLocal?: boolean;
+        deferBatchSave?: boolean;
       }
     ) => {
       const img = await loadImage(dataUrl);
       let corners = opts?.suggestedCorners ?? DEFAULT_CORNERS;
       let edgeSource: 'ai' | 'local' | 'manual' = opts?.suggestedCorners ? 'manual' : 'local';
       if (!opts?.suggestedCorners && opts?.autoCorners) {
-        const detected = await detectDocumentCornersWithAI(img, dataUrl);
+        const detected = await detectDocumentCornersWithAI(img, dataUrl, {
+          preferFastLocal: opts?.preferFastLocal,
+        });
         corners = detected.corners;
         edgeSource = detected.source;
       }
@@ -1943,7 +1952,9 @@ export default function App() {
           scanBatchesRef.current = next;
           return next;
         });
-        void putScanBatch(folder);
+        if (!opts?.deferBatchSave) {
+          void putScanBatch(folder);
+        }
       } else {
         const existingBatch = scanBatchesRef.current.find((b) => b.id === currBatchId);
         const updatedFolder: ScanBatchFolder = existingBatch
@@ -1968,7 +1979,9 @@ export default function App() {
           scanBatchesRef.current = next;
           return next;
         });
-        void putScanBatch(updatedFolder);
+        if (!opts?.deferBatchSave) {
+          void putScanBatch(updatedFolder);
+        }
       }
 
       return newPage;
@@ -1977,8 +1990,9 @@ export default function App() {
   );
 
   const handleImportPhotosFromHomeOrTools = useCallback(
-    async (files: FileList, opts?: { targetBatchId?: string }) => {
-      if (!files || files.length === 0) return;
+    async (files: FileList | File[], opts?: { targetBatchId?: string }) => {
+      const fileList = Array.from(files || []);
+      if (fileList.length === 0) return;
 
       let suggestedBatchName: string | undefined;
       if (opts?.targetBatchId) {
@@ -2022,51 +2036,100 @@ export default function App() {
         suggestedBatchName = buildDefaultBatchName();
       }
 
-      setImportProgress({ done: 0, total: files.length });
+      const isMultiBatch = fileList.length > 1;
+      const preferFastLocal = fileList.length > 2;
+      setImportProgress({ done: 0, total: fileList.length });
       let firstAddedId: string | null = null;
+      let importedCount = 0;
+      let failedCount = 0;
       try {
-        for (let i = 0; i < files.length; i++) {
-          const file = files[i];
-          if (isPdfFile(file)) {
-            const rendered = await renderPdfToImages(file, { scale: 1.65, maxPages: 30 });
-            for (let pIdx = 0; pIdx < rendered.length; pIdx++) {
-              const added = await handleAddImage(rendered[pIdx].dataUrl, {
+        for (let i = 0; i < fileList.length; i++) {
+          const file = fileList[i];
+          try {
+            if (isPdfFile(file)) {
+              const rendered = await renderPdfToImages(file, { scale: 1.65, maxPages: 30 });
+              for (let pIdx = 0; pIdx < rendered.length; pIdx++) {
+                const added = await handleAddImage(rendered[pIdx].dataUrl, {
+                  autoCorners: true,
+                  title: `${file.name.replace(/\.pdf$/i, '')} - ${pIdx + 1}`,
+                  batchName: suggestedBatchName,
+                  preferFastLocal: preferFastLocal || rendered.length > 2,
+                  deferBatchSave: true,
+                });
+                if (!firstAddedId) firstAddedId = added.id;
+                importedCount += 1;
+              }
+            } else {
+              const dataUrl = await readAndNormalizeImageFile(file);
+              const cleanBase = file.name.replace(/\.[^/.]+$/, '').trim();
+              const added = await handleAddImage(dataUrl, {
                 autoCorners: true,
-                title: `${file.name.replace(/\.pdf$/i, '')} - ${pIdx + 1}`,
+                title: cleanBase || undefined,
                 batchName: suggestedBatchName,
+                preferFastLocal,
+                deferBatchSave: isMultiBatch,
               });
               if (!firstAddedId) firstAddedId = added.id;
+              importedCount += 1;
             }
-          } else {
-            const dataUrl = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(String(reader.result));
-              reader.onerror = reject;
-              reader.readAsDataURL(file);
-            });
-            const cleanBase = file.name.replace(/\.[^/.]+$/, '').trim();
-            const added = await handleAddImage(dataUrl, {
-              autoCorners: true,
-              title: cleanBase || undefined,
-              batchName: suggestedBatchName,
-            });
-            if (!firstAddedId) firstAddedId = added.id;
+          } catch (err) {
+            failedCount += 1;
+            console.warn('Skipped unreadable file during import:', file?.name, err);
           }
-          setImportProgress({ done: i + 1, total: files.length });
+          setImportProgress({ done: i + 1, total: fileList.length });
+          if (isMultiBatch) {
+            // Yield to keep progress overlay smooth and let WebView GC freed buffers
+            await new Promise((r) => setTimeout(r, 0));
+          }
         }
+
+        if (activeBatchIdRef.current && importedCount > 0) {
+          const existing = scanBatchesRef.current.find((b) => b.id === activeBatchIdRef.current);
+          if (existing) {
+            const finalFolder: ScanBatchFolder = {
+              ...existing,
+              pages: pagesRef.current,
+              activePageId: firstAddedId ?? pagesRef.current[0]?.id ?? null,
+              cardConfig: cardConfigRef.current,
+              updatedAt: Date.now(),
+            };
+            await putScanBatch(finalFolder);
+          }
+        }
+
         if (firstAddedId) {
           setActivePageId(firstAddedId);
           setBatchPreferCardNext(false);
-          showNotice(
-            opts?.targetBatchId
-              ? isRtl
-                ? 'تمت إضافة الصور إلى المجلد بنجاح'
-                : 'Photos added to folder'
-              : isRtl
-                ? 'تم حفظ المجموعة تلقائياً في مجلد خاص بها'
-                : 'Batch auto-saved to its own folder'
-          );
+          if (failedCount > 0) {
+            showNotice(
+              isRtl
+                ? `تم استيراد ${importedCount} صفحة بنجاح (تعذّرت قراءة ${failedCount} ملف)`
+                : `Imported ${importedCount} page(s) (${failedCount} unreadable file(s) skipped)`
+            );
+          } else if (fileList.length === 5 && !opts?.targetBatchId) {
+            showNotice(
+              isRtl
+                ? `تم استيراد ${importedCount} صفحات — إن حدّ معرض هاتفك الاختيار، اضغط (+) داخل المجلد لإضافة المزيد.`
+                : `Imported ${importedCount} pages — if your gallery limits selection, tap (+) inside the folder to add more.`
+            );
+          } else {
+            showNotice(
+              opts?.targetBatchId
+                ? isRtl
+                  ? `تمت إضافة ${importedCount} صفحة إلى المجلد بنجاح`
+                  : `Added ${importedCount} page(s) to folder`
+                : isRtl
+                  ? `تم استيراد ${importedCount} صفحة وحفظها في مجلد خاص بها`
+                  : `Imported ${importedCount} page(s) and saved to folder`
+            );
+          }
           openWorkspace('batch-review');
+        } else if (failedCount > 0) {
+          showNotice(
+            isRtl
+              ? 'تعذّرت قراءة الصور المختارة. جرّب صوراً بصيغة JPG أو PNG.'
+              : 'Could not read the selected image(s). Try JPG or PNG files.'
+          );
         }
       } finally {
         setImportProgress(null);
@@ -4450,6 +4513,7 @@ export default function App() {
           lang={lang}
           initialMode={pdfToolsModal}
           savedPdfs={savedDocs.filter((d) => d.format === 'pdf' && d.blob.size > 0)}
+          scanBatches={scanBatches}
           onClose={() => setPdfToolsModal(null)}
           onSaveMergedOrExtractedPdf={async (filename, blob, sizeBytes, pageDataUrls) => {
             await persistExportedRecord({

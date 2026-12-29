@@ -73,6 +73,7 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
   onRotatePage,
   onSmartEnhancePage,
   onDeletePage,
+  onMovePage,
   onReorderPage,
   onRenameActiveBatch,
   onSaveBatchToArchive,
@@ -581,10 +582,40 @@ export const BatchReviewView: React.FC<BatchReviewViewProps> = ({
                   </button>
                 </div>
 
-                {/* Centered Page Number (01, 02, 03, 04...) */}
-                <span className="text-xs font-mono-num font-bold text-slate-600 select-none">
-                  {pageNum}
-                </span>
+                {/* Centered Page Number + Touch-Friendly Reorder Arrows */}
+                <div className="flex items-center justify-center gap-1.5 select-none">
+                  {onMovePage && pages.length > 1 && (
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onMovePage(page.id, -1);
+                      }}
+                      aria-label={isRtl ? 'تقديم الصفحة' : 'Move page earlier'}
+                      className="w-6 h-6 rounded-full bg-white border border-slate-200 text-slate-600 hover:bg-teal-50 hover:text-teal-700 hover:border-teal-300 disabled:opacity-30 flex items-center justify-center transition-colors cursor-pointer disabled:cursor-default"
+                    >
+                      {isRtl ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronLeft className="w-3.5 h-3.5" />}
+                    </button>
+                  )}
+                  <span className="text-xs font-mono-num font-bold text-slate-600 min-w-[20px] text-center">
+                    {pageNum}
+                  </span>
+                  {onMovePage && pages.length > 1 && (
+                    <button
+                      type="button"
+                      disabled={idx === pages.length - 1}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onMovePage(page.id, 1);
+                      }}
+                      aria-label={isRtl ? 'تأخير الصفحة' : 'Move page later'}
+                      className="w-6 h-6 rounded-full bg-white border border-slate-200 text-slate-600 hover:bg-teal-50 hover:text-teal-700 hover:border-teal-300 disabled:opacity-30 flex items-center justify-center transition-colors cursor-pointer disabled:cursor-default"
+                    >
+                      {isRtl ? <ChevronLeft className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    </button>
+                  )}
+                </div>
               </div>
             );
           })}

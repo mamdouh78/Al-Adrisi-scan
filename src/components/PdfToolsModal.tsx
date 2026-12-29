@@ -12,8 +12,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { Language, SavedDocumentRecord } from '../types';
-import { formatBytes, triggerBlobDownload } from '../utils/exportUtils';
+import { Language, SavedDocumentRecord, ScanBatchFolder } from '../types';
+import { formatBytes, generatePdfBlob, resolveCardPairPages, triggerBlobDownload } from '../utils/exportUtils';
 import {
   extractPdfPagesFromBlob,
   isPdfFile,
@@ -26,6 +26,7 @@ interface PdfToolsModalProps {
   lang: Language;
   initialMode: 'merge' | 'extract';
   savedPdfs: SavedDocumentRecord[];
+  scanBatches?: ScanBatchFolder[];
   onClose: () => void;
   onSaveMergedOrExtractedPdf: (
     filename: string,
@@ -47,6 +48,7 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
   lang,
   initialMode,
   savedPdfs,
+  scanBatches = [],
   onClose,
   onSaveMergedOrExtractedPdf,
   onSendRenderedImagesToBatch,
@@ -114,6 +116,36 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
     }
     if (added.length > 0) {
       setMergeList((prev) => [...prev, ...added]);
+    }
+  };
+
+  const handleToggleScanBatchForMerge = async (batch: ScanBatchFolder) => {
+    const itemId = `batch-${batch.id}`;
+    if (mergeList.some((m) => m.id === itemId)) {
+      setMergeList((prev) => prev.filter((m) => m.id !== itemId));
+      return;
+    }
+    if (batch.pages.length === 0 || busy) return;
+    setBusy(true);
+    try {
+      const { hasCardPair } = resolveCardPairPages(batch.pages, batch.cardConfig);
+      const pdfRes = await generatePdfBlob(
+        batch.pages,
+        batch.cardConfig,
+        hasCardPair ? 'card-a4' : 'pages',
+        'medium'
+      );
+      setMergeList((prev) => [
+        ...prev,
+        {
+          id: itemId,
+          name: `${batch.name}.pdf`,
+          blob: pdfRes.blob,
+          sizeBytes: pdfRes.sizeBytes,
+        },
+      ]);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -320,6 +352,39 @@ export const PdfToolsModal: React.FC<PdfToolsModalProps> = ({
                         </button>
                       );
                     })}
+                  </div>
+                </div>
+              )}
+
+              {/* Quick pick from scan folders (merge multiple folders into 1 PDF!) */}
+              {scanBatches.filter((b) => b.pages.length > 0).length > 0 && (
+                <div className="space-y-1.5">
+                  <span className="text-xs font-semibold text-slate-500">
+                    {isRtl ? 'مجلدات المسح الضوئي (ادمج أكثر من مجلد معاً):' : 'Scan Folders (merge multiple folders):'}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {scanBatches
+                      .filter((b) => b.pages.length > 0)
+                      .map((batch) => {
+                        const exists = mergeList.some((m) => m.id === `batch-${batch.id}`);
+                        return (
+                          <button
+                            key={batch.id}
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleToggleScanBatchForMerge(batch)}
+                            className={`min-h-[36px] px-3 py-1 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 ${
+                              exists
+                                ? 'bg-teal-700 text-white border-teal-700'
+                                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            {exists && <Check className="w-3.5 h-3.5" />}
+                            <span className="max-w-[160px] truncate">{batch.name}</span>
+                            <span className="text-[10px] opacity-75 font-mono-num">({batch.pages.length})</span>
+                          </button>
+                        );
+                      })}
                   </div>
                 </div>
               )}

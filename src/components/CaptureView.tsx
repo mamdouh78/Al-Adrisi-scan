@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { CaptureMode, EnhancementSettings, Language, QuadCorners, ScannedPage } from '../types';
 import { TranslationSchema } from '../i18n/translations';
-import { loadImage } from '../utils/imageProcessing';
+import { loadImage, readAndNormalizeImageFile } from '../utils/imageProcessing';
 import { generateSampleDocument, generateSampleIdCard } from '../utils/sampleGenerator';
 import { decodeQrFromImage, decodeQrFromVideo } from '../utils/qrDecode';
 import { isPdfFile, renderPdfToImages } from '../utils/pdfImport';
@@ -71,12 +71,13 @@ function measureVideoBrightness(video: HTMLVideoElement): number {
 
 async function blobToJpegDataUrl(blob: Blob, quality: number, maxDim = 2400): Promise<string> {
   const url = URL.createObjectURL(blob);
+  let canvas: HTMLCanvasElement | null = null;
   try {
     const img = await loadImage(url);
     const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
     const w = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
     const h = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d');
@@ -84,6 +85,10 @@ async function blobToJpegDataUrl(blob: Blob, quality: number, maxDim = 2400): Pr
     ctx.drawImage(img, 0, 0, w, h);
     return canvas.toDataURL('image/jpeg', quality);
   } finally {
+    if (canvas) {
+      canvas.width = 1;
+      canvas.height = 1;
+    }
     URL.revokeObjectURL(url);
   }
 }
@@ -108,6 +113,8 @@ interface CaptureViewProps {
       timestampWatermark?: boolean;
       replacePageId?: string;
       batchName?: string;
+      preferFastLocal?: boolean;
+      deferBatchSave?: boolean;
     }
   ) => Promise<ScannedPage>;
   onStartNewBatch?: () => void;
@@ -716,65 +723,88 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
     setBusy(true);
     const wasRetake = Boolean(retakeTargetPage);
     const effectiveFiles = wasRetake ? [files[0]] : Array.from(files);
+    const isMultiBatch = effectiveFiles.length > 1;
+    const preferFastLocal = effectiveFiles.length > 2;
     setUploadProgress({ done: 0, total: effectiveFiles.length });
     let firstAddedId: string | null = null;
     let lastAddedPreviewUrl: string | undefined;
     let totalAddedCount = 0;
+    let failedCount = 0;
     try {
       for (let i = 0; i < effectiveFiles.length; i++) {
         const file = effectiveFiles[i];
-        if (isPdfFile(file)) {
-          const rendered = await renderPdfToImages(file, {
-            scale: 1.65,
-            maxPages: wasRetake ? 1 : 30,
-          });
-          for (let pIdx = 0; pIdx < rendered.length; pIdx++) {
-            const added = await onAddImage(rendered[pIdx].dataUrl, {
+        try {
+          if (isPdfFile(file)) {
+            const rendered = await renderPdfToImages(file, {
+              scale: 1.65,
+              maxPages: wasRetake ? 1 : 30,
+            });
+            for (let pIdx = 0; pIdx < rendered.length; pIdx++) {
+              const added = await onAddImage(rendered[pIdx].dataUrl, {
+                autoCorners: true,
+                title: `${file.name.replace(/\.pdf$/i, '')} - ${pIdx + 1}`,
+                defaultEnhancements: buildEnhancementsForMode(),
+                timestampWatermark: captureMode === 'timestamp',
+                replacePageId: wasRetake ? retakeTargetPage?.id : undefined,
+                preferFastLocal: preferFastLocal || rendered.length > 2,
+                deferBatchSave: rendered.length > 1 && pIdx < rendered.length - 1,
+              });
+              if (!firstAddedId) firstAddedId = added.id;
+              lastAddedPreviewUrl = added.processedDataUrl;
+              totalAddedCount += 1;
+            }
+          } else {
+            const dataUrl = await readAndNormalizeImageFile(file);
+            const role =
+              captureMode === 'id-card'
+                ? i === 0
+                  ? idSideStep
+                  : idSideStep === 'front'
+                    ? 'back'
+                    : 'front'
+                : 'none';
+            const added = await onAddImage(dataUrl, {
               autoCorners: true,
-              title: `${file.name.replace(/\.pdf$/i, '')} - ${pIdx + 1}`,
+              cardRole: role,
               defaultEnhancements: buildEnhancementsForMode(),
               timestampWatermark: captureMode === 'timestamp',
               replacePageId: wasRetake ? retakeTargetPage?.id : undefined,
+              preferFastLocal,
+              deferBatchSave: isMultiBatch && i < effectiveFiles.length - 1,
             });
             if (!firstAddedId) firstAddedId = added.id;
             lastAddedPreviewUrl = added.processedDataUrl;
             totalAddedCount += 1;
           }
-        } else {
-          const dataUrl = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result));
-            reader.onerror = reject;
-            reader.readAsDataURL(file);
-          });
-          const role =
-            captureMode === 'id-card'
-              ? i === 0
-                ? idSideStep
-                : idSideStep === 'front'
-                  ? 'back'
-                  : 'front'
-              : 'none';
-          const added = await onAddImage(dataUrl, {
-            autoCorners: true,
-            cardRole: role,
-            defaultEnhancements: buildEnhancementsForMode(),
-            timestampWatermark: captureMode === 'timestamp',
-            replacePageId: wasRetake ? retakeTargetPage?.id : undefined,
-          });
-          if (!firstAddedId) firstAddedId = added.id;
-          lastAddedPreviewUrl = added.processedDataUrl;
-          totalAddedCount += 1;
+        } catch (err) {
+          failedCount += 1;
+          console.warn('Skipped unreadable file in CaptureView:', file?.name, err);
         }
         setUploadProgress({ done: i + 1, total: effectiveFiles.length });
+        if (isMultiBatch) {
+          await new Promise((r) => setTimeout(r, 0));
+        }
       }
 
       if (firstAddedId) {
+        if (failedCount > 0) {
+          showToast(
+            isRtl
+              ? `تم استيراد ${totalAddedCount} صفحة (تعذّرت قراءة ${failedCount} ملف)`
+              : `Imported ${totalAddedCount} page(s) (${failedCount} skipped)`
+          );
+        }
         if (wasRetake) {
           onRetakeCompleted?.();
         } else {
           routeAfterAdding(firstAddedId, Math.max(1, totalAddedCount), true, lastAddedPreviewUrl);
         }
+      } else if (failedCount > 0) {
+        showToast(
+          isRtl
+            ? 'تعذّرت قراءة الصور المختارة'
+            : 'Could not read the selected image(s)'
+        );
       }
     } finally {
       setBusy(false);
@@ -1140,12 +1170,31 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                   )}
                 </div>
               ) : captureMode === 'id-card' ? (
-                <div className="w-full max-w-[330px] aspect-[85.6/54] border-2 border-teal-400/90 rounded-xl relative shadow-[0_0_0_9999px_rgba(2,6,23,0.48)]">
+                <div
+                  className={`w-full max-w-[330px] aspect-[85.6/54] border-2 rounded-xl relative shadow-[0_0_0_9999px_rgba(2,6,23,0.48)] transition-colors duration-200 ${
+                    autoSnap && autoSnapStep >= 2
+                      ? 'border-amber-400 ring-4 ring-amber-400/25'
+                      : 'border-teal-400/90'
+                  }`}
+                >
                   <div className="absolute -top-9 inset-x-0 text-center">
                     <span className="inline-block bg-slate-950/85 text-white text-xs font-medium px-3 py-1 rounded-xl">
                       {idSideStep === 'front' ? t.idStepFront : t.idStepBack}
                     </span>
                   </div>
+                  {/* Auto-snap 3-step stability bars inside ID frame */}
+                  {autoSnap && (
+                    <div className="absolute bottom-2 inset-x-0 flex items-center justify-center gap-1.5">
+                      {[1, 2, 3].map((step) => (
+                        <span
+                          key={step}
+                          className={`h-1.5 w-6 rounded-full transition-colors ${
+                            autoSnapStep >= step ? 'bg-amber-400' : 'bg-white/25'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  )}
                   {idSideStep === 'back' &&
                     (lastCapturedFrontUrl ||
                       pages.find((p) => p.cardRole === 'front')?.processedDataUrl) && (
@@ -1326,6 +1375,7 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                       onSelectIdPreset?.(85.6, 54);
                     }
                     setIdSideStep('front');
+                    setAutoSnap(true);
                     setIdCardIntroDismissed(true);
                   }}
                   className="w-full max-w-xs min-h-[48px] rounded-full bg-teal-500 hover:bg-teal-400 active:scale-[0.98] text-slate-950 font-extrabold text-sm sm:text-base shadow-lg shadow-teal-500/20 transition-all cursor-pointer"

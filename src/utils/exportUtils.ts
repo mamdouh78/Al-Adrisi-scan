@@ -201,8 +201,12 @@ async function compressDataUrl(
   ctx.fillRect(0, 0, w, h);
   ctx.drawImage(img, 0, 0, w, h);
 
+  const outDataUrl = c.toDataURL('image/jpeg', quality);
+  c.width = 1;
+  c.height = 1;
+
   return {
-    dataUrl: c.toDataURL('image/jpeg', quality),
+    dataUrl: outDataUrl,
     width: w,
     height: h,
   };
@@ -216,21 +220,113 @@ export interface PdfGenerationResult {
   pageDataUrls: string[];
 }
 
-export async function generatePdfFromImages(
-  imageSources: string[],
-  compression: CompressionLevel
-): Promise<PdfGenerationResult> {
-  const settings = COMPRESSION_SETTINGS[compression];
-  const pdf = new jsPDF({
+export interface PdfExportOptions {
+  password?: string;
+  showPageNumbers?: boolean;
+  headerText?: string;
+}
+
+function buildJsPdfWithEncryption(password?: string): jsPDF {
+  const trimmed = password?.trim();
+  if (trimmed) {
+    return new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+      compress: true,
+      encryption: {
+        userPassword: trimmed,
+        ownerPassword: trimmed,
+        userPermissions: ['print', 'copy'],
+      },
+    });
+  }
+  return new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
     format: 'a4',
     compress: true,
   });
+}
 
-  const marginMm = 10;
-  const maxW = A4_WIDTH_MM - marginMm * 2;
-  const maxH = A4_HEIGHT_MM - marginMm * 2;
+function renderTextBannerDataUrl(
+  text: string,
+  opts: { align: 'center' | 'right' | 'left'; color?: string; fontSizePx?: number; heightPx?: number }
+): { dataUrl: string; widthPx: number; heightPx: number } {
+  const widthPx = 1400;
+  const heightPx = opts.heightPx ?? 64;
+  const c = document.createElement('canvas');
+  c.width = widthPx;
+  c.height = heightPx;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, widthPx, heightPx);
+  ctx.fillStyle = opts.color ?? '#475569';
+  ctx.font = `600 ${opts.fontSizePx ?? 28}px "Cairo", "Segoe UI", Arial, sans-serif`;
+  ctx.textBaseline = 'middle';
+  const hasArabic = /[\u0600-\u06FF]/.test(text);
+  ctx.direction = hasArabic ? 'rtl' : 'ltr';
+  if (opts.align === 'center') {
+    ctx.textAlign = 'center';
+    ctx.fillText(text, widthPx / 2, heightPx / 2, widthPx - 40);
+  } else if (opts.align === 'right') {
+    ctx.textAlign = 'right';
+    ctx.fillText(text, widthPx - 20, heightPx / 2, widthPx - 40);
+  } else {
+    ctx.textAlign = 'left';
+    ctx.fillText(text, 20, heightPx / 2, widthPx - 40);
+  }
+  const dataUrl = c.toDataURL('image/jpeg', 0.85);
+  c.width = 1;
+  c.height = 1;
+  return { dataUrl, widthPx, heightPx };
+}
+
+function stampPdfHeaderAndFooter(
+  pdf: jsPDF,
+  pageIndex: number,
+  totalPages: number,
+  options?: PdfExportOptions
+): void {
+  const header = options?.headerText?.trim();
+  if (header) {
+    const banner = renderTextBannerDataUrl(header, {
+      align: 'center',
+      color: '#334155',
+      fontSizePx: 28,
+      heightPx: 60,
+    });
+    pdf.addImage(banner.dataUrl, 'JPEG', 10, 3.5, A4_WIDTH_MM - 20, 8, undefined, 'FAST');
+    pdf.setDrawColor(226, 232, 240);
+    pdf.setLineWidth(0.25);
+    pdf.line(10, 12.2, A4_WIDTH_MM - 10, 12.2);
+  }
+  if (options?.showPageNumbers) {
+    const footer = renderTextBannerDataUrl(`${pageIndex + 1} / ${totalPages}`, {
+      align: 'center',
+      color: '#64748b',
+      fontSizePx: 24,
+      heightPx: 48,
+    });
+    pdf.addImage(footer.dataUrl, 'JPEG', 60, A4_HEIGHT_MM - 10.5, A4_WIDTH_MM - 120, 6.5, undefined, 'FAST');
+  }
+}
+
+export async function generatePdfFromImages(
+  imageSources: string[],
+  compression: CompressionLevel,
+  options?: PdfExportOptions
+): Promise<PdfGenerationResult> {
+  const settings = COMPRESSION_SETTINGS[compression];
+  const pdf = buildJsPdfWithEncryption(options?.password);
+
+  const hasHeader = Boolean(options?.headerText?.trim());
+  const hasFooter = Boolean(options?.showPageNumbers);
+  const topMarginMm = hasHeader ? 15 : 10;
+  const bottomMarginMm = hasFooter ? 13 : 10;
+  const sideMarginMm = 10;
+  const maxW = A4_WIDTH_MM - sideMarginMm * 2;
+  const maxH = A4_HEIGHT_MM - topMarginMm - bottomMarginMm;
 
   let baselineBytes = 0;
 
@@ -246,8 +342,11 @@ export async function generatePdfFromImages(
     const drawW = compressed.width * ratio;
     const drawH = compressed.height * ratio;
     const x = (A4_WIDTH_MM - drawW) / 2;
-    const y = (A4_HEIGHT_MM - drawH) / 2;
+    const y = topMarginMm + (maxH - drawH) / 2;
     pdf.addImage(compressed.dataUrl, 'JPEG', x, y, drawW, drawH, undefined, 'FAST');
+    if (hasHeader || hasFooter) {
+      stampPdfHeaderAndFooter(pdf, i, imageSources.length, options);
+    }
   }
 
   const blob = pdf.output('blob');
@@ -271,7 +370,8 @@ export async function generatePdfBlob(
   pages: ScannedPage[],
   cardConfig: CardA4Config,
   source: 'pages' | 'card-a4',
-  compression: CompressionLevel
+  compression: CompressionLevel,
+  options?: PdfExportOptions
 ): Promise<PdfGenerationResult> {
   const settings = COMPRESSION_SETTINGS[compression];
 
@@ -299,14 +399,19 @@ export async function generatePdfBlob(
             settings.dpi
           );
 
-    const pdf = new jsPDF({
-      orientation: 'portrait',
-      unit: 'mm',
-      format: 'a4',
-      compress: true,
-    });
+    const pdf = buildJsPdfWithEncryption(options?.password);
     const jpegUrl = a4Canvas.toDataURL('image/jpeg', settings.jpegQuality);
+    a4Canvas.width = 1;
+    a4Canvas.height = 1;
+    if (printCanvas !== a4Canvas) {
+      printCanvas.width = 1;
+      printCanvas.height = 1;
+    }
+
     pdf.addImage(jpegUrl, 'JPEG', 0, 0, A4_WIDTH_MM, A4_HEIGHT_MM, undefined, 'FAST');
+    if (options?.headerText?.trim() || options?.showPageNumbers) {
+      stampPdfHeaderAndFooter(pdf, 0, 1, options);
+    }
 
     const blob = pdf.output('blob');
     const sizeBytes = blob.size;
@@ -327,7 +432,8 @@ export async function generatePdfBlob(
 
   return generatePdfFromImages(
     pages.map((p) => p.processedDataUrl),
-    compression
+    compression,
+    options
   );
 }
 
